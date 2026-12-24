@@ -13,4 +13,4 @@ Start with the document for your task.
 - [`../AGENTS.md`](../AGENTS.md): workflow, repo map, invariants and verification.
 - [`ledger.md`](ledger.md): how money is stored: postings, balances, exchange rates, reports and migrations.
 - [`design-system.md`](design-system.md): colors, controls, layout rules and screenshots.
-- [`releasing.md`](releasing.md): channels, stable releases and signing.
+- [`releasing.md`](releasing.md): making a release, signing and updates.

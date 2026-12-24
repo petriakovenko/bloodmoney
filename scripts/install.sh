@@ -1,8 +1,8 @@
 #!/bin/sh
 # Installs BloodMoney from its GitHub releases into /Applications, or updates it:
 #
-#   sh install.sh            the newest stable release
-#   sh install.sh VERSION    that one, for example 0.1.0 or 0.0.0-dev-12
+#   sh install.sh            the newest release
+#   sh install.sh VERSION    that one, for example 0.1.0
 #
 # BLOODMONEY_INSTALL_DIR installs somewhere other than /Applications.
 # Your ledger is not touched.
