@@ -1,0 +1,476 @@
+namespace bm.cli
+
+// ---- Output ----
+
+@derive(std.Json)
+priv struct JsonErrorBody {
+    pub code: str
+    pub message: str
+}
+
+@derive(std.Json)
+priv struct JsonErrorEnvelope {
+    pub schema: str
+    pub ok: bool
+    pub command: str
+    pub error: JsonErrorBody
+}
+
+@derive(std.Json)
+priv struct JsonOkEnvelope<T: std.Json> {
+    pub schema: str
+    pub ok: bool
+    pub command: str
+    pub data: T
+}
+
+@derive(std.Json)
+priv struct ConfirmBalanceDetails {
+    pub account_id: i64
+    pub account_name: str
+    pub currency: str
+    pub previous_minor: i64
+    pub target_minor: i64
+    pub delta_minor: i64
+    pub date: str
+}
+
+@derive(std.Json)
+priv struct JsonConfirmError {
+    pub code: str
+    pub message: str
+    pub hint: str
+    pub details: ConfirmBalanceDetails
+}
+
+@derive(std.Json)
+priv struct JsonConfirmEnvelope {
+    pub schema: str
+    pub ok: bool
+    pub command: str
+    pub error: JsonConfirmError
+}
+
+priv const SCHEMA: str = "bloodmoney.cli/v1"
+
+/// Nobody is left to tell when stdout is closed, so write failures end here.
+priv fn print_out(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(s) ?? ()
+}
+
+/// Print a command's result: the JSON envelope under `--json`, else `text`.
+priv fn report<T: std.Json>(a: Args, move data: T, text: str) needs { std.sys.Stdio } {
+    if a.json {
+        let env = JsonOkEnvelope<T> { schema: SCHEMA, ok: true, command: a.path.clone(), data: move data }
+        print_out("${std.json.encode(env)}\n")
+    } else {
+        print_out(text)
+    }
+}
+
+/// Print a failure and return its exit code.
+priv fn refuse(json: bool, command: str, exit: u8, code: str, message: str) -> u8 needs { std.sys.Stdio } {
+    if json {
+        let env = JsonErrorEnvelope {
+            schema: SCHEMA,
+            ok: false,
+            command: command.clone(),
+            error: JsonErrorBody { code: code.clone(), message: message.clone() },
+        }
+        print_out("${std.json.encode(env)}\n")
+    } else {
+        std.sys.Stdio.eprintln("bloodmoney: $message")
+    }
+    exit
+}
+
+/// Exit status and machine-readable code of a ledger error.
+priv fn error_code(e: bm.core.Error) -> (u8, str) {
+    match e {
+        .NotInitialized { .. } => (3u8, "no-ledger")
+        .AmbiguousSelector { kind, .. } => (5u8, "ambiguous-$kind")
+        .AccountNotFound { .. } | .CategoryNotFound { .. } | .CurrencyNotFound { .. } | .TransactionNotFound { .. } => (1u8, "not-found")
+        .AccountArchived { .. } | .AlreadyVoided { .. } | .BaseCurrencyLocked { .. } => (1u8, "invalid-state")
+        .ReconcileMismatch { .. } => (1u8, "reconcile-mismatch")
+        .FxRateMissing { .. } => (1u8, "fx-rate-missing")
+        .DuplicateName { .. } => (1u8, "duplicate")
+        .IdempotencyConflict { .. } => (1u8, "idempotency-conflict")
+        .Storage { .. } => (1u8, "io-error")
+        .InvalidAmount { .. }
+        | .AmountOverflow
+        | .InvalidDate { .. }
+        | .InvalidAccountType { .. }
+        | .InvalidCategoryKind { .. }
+        | .InvalidTxKind { .. }
+        | .InvalidInput { .. }
+        | .SameAccountTransfer => (2u8, "invalid-value")
+    }
+}
+
+// ---- Commands ----
+
+priv fn whole_number(raw: str, what: str, min: i64, max: i64) -> i64 fails { bm.core.Error } {
+    let n: Option<i64> = try { std.num.parse_i64(raw.trim())? }
+    match n {
+        .Some(v) if v >= min && v <= max => v
+        _ => fail bm.core.Error.InvalidInput { detail: "$what must be a whole number from $min to $max, not '$raw'." }
+    }
+}
+
+priv fn cmd_init(a: Args, db_path: str) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    let existed = bm.store.is_initialized()?
+    bm.store.init_ledger(a.get("name"), a.get("currency"))?
+    let st = bm.store.get_status(db_path)?
+    let text = if existed {
+        "Ledger '${st.ledger_name}' (${st.base_currency}) already exists at ${st.db_path}. Nothing changed.\n"
+    } else {
+        "Created ledger '${st.ledger_name}' (${st.base_currency}) at ${st.db_path}\n"
+    }
+    report(a, st, text)
+    0u8
+}
+
+priv fn cmd_status(a: Args, db_path: str) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    let st = bm.store.get_status(db_path)?
+    let text = bm.present.render_table(["", ""], [
+        ["Ledger", "${st.ledger_name} (${st.base_currency})"],
+        ["Accounts", "${st.account_count}"],
+        ["Categories", "${st.category_count}"],
+        ["Transactions", "${st.tx_count}"],
+        ["Unreconciled", "${st.unreconciled_count}"],
+        ["Today", st.today.clone()],
+        ["Version", st.version.clone()],
+    ])
+    text.push("File          ${st.db_path}\n")
+    report(a, st, text)
+    0u8
+}
+
+priv fn cmd_currencies(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    if a.path == "currencies add" {
+        let exponent = whole_number(a.get_or("exponent", "2"), "--exponent", 0i64, 18i64)?
+        let c = bm.store.add_currency(a.pos[0], exponent.to_u8(), a.get_or("kind", "fiat"), a.get("name"), a.get("symbol"))?
+        let text = "Added ${c.code} (${c.name}, ${c.exponent} decimals). Set its rate with `bloodmoney fx set ${c.code} RATE`.\n"
+        report(a, c, text)
+        return 0u8
+    }
+    let list = bm.store.list_currencies()?
+    let rows: Vec<Vec<str>> = []
+    for c in list { rows.push([c.code.clone(), c.symbol.clone(), c.name.clone(), c.kind.clone(), "${c.exponent}"]) }
+    report(a, list, bm.present.render_table(["CODE", "SYMBOL", "NAME", "KIND", ">DECIMALS"], rows))
+    0u8
+}
+
+priv fn cmd_fx(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    if a.path == "fx set" {
+        let rate = bm.core.parse_fx_rate(a.pos[1])?
+        let r = bm.store.set_fx_rate(a.pos[0], rate.0, rate.1, a.get("as-of"), "manual")?
+        let text = "${bm.core.format_fx_pair(r.quote_currency, r.base_currency, r.rate_num, r.rate_den)} from ${r.as_of}\n"
+        report(a, r, text)
+        return 0u8
+    }
+    let list = bm.store.list_latest_fx_rates()?
+    let rows: Vec<Vec<str>> = []
+    for r in list {
+        let since = if r.source == "seed" { "built-in estimate" } else { "from ${r.as_of}" }
+        rows.push([bm.core.format_fx_pair(r.quote_currency, r.base_currency, r.rate_num, r.rate_den), since])
+    }
+    report(a, list, if rows.is_empty() { "No exchange rates yet.\n" } else { bm.present.render_table(["", ""], rows) })
+    0u8
+}
+
+priv fn cmd_accounts(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    let base = bm.store.get_base_currency()?
+    if a.path == "accounts add" {
+        let cur = bm.store.get_currency(a.get_or("currency", base.code))?
+        let opening = bm.core.parse_minor(a.get_or("opening", "0"), cur.exponent)?
+        let acct = bm.store.add_account(a.pos[0], a.get_or("type", "asset"), cur.code, a.get("institution"), a.get("last4"), opening, a.get("date"), "cli")?
+        let text = "Added ${acct.account_type} account ${acct.name} (id:${acct.id}) with ${bm.core.format_money(acct.balance_minor, acct.currency, acct.exponent, acct.symbol)}\n"
+        report(a, acct, text)
+        return 0u8
+    }
+    if a.path == "accounts archive" || a.path == "accounts restore" {
+        let archive = a.path == "accounts archive"
+        let acct = bm.store.resolve_account(a.pos[0])?
+        if archive && a.has("dry-run") {
+            let text = "Would archive ${acct.name} (id:${acct.id}).\n"
+            report(a, acct, text)
+            return 0u8
+        }
+        if archive && !a.has("yes") {
+            return refuse(a.json, a.path, 4u8, "confirmation-required", "Archiving ${acct.name} (id:${acct.id}) needs --yes, once the user has confirmed.")
+        }
+        let done = bm.store.set_account_archived("id:${acct.id}", archive)?
+        let text = if archive { "Archived ${done.name}.\n" } else { "Restored ${done.name}.\n" }
+        report(a, done, text)
+        return 0u8
+    }
+    let q = a.get("query").trim()
+    let found: Vec<bm.core.AccountInfo> = []
+    for acct in bm.store.list_accounts(a.has("include-archived"), .None)? {
+        if bm.core.str_contains_ci(acct.name, q) || bm.core.str_contains_ci(acct.institution, q) || acct.last4 == q {
+            found.push(acct.clone())
+        }
+    }
+    let text = if found.is_empty() { "No accounts.\n" } else { bm.present.render_accounts_table(found, base.code, base.exponent, base.symbol) }
+    report(a, found, text)
+    0u8
+}
+
+priv fn cmd_categories(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    if a.path == "categories add" {
+        let c = bm.store.add_category(a.pos[0], a.get_or("kind", "expense"), a.get("group"))?
+        let text = "Added ${c.kind} category ${c.name} (id:${c.id})\n"
+        report(a, c, text)
+        return 0u8
+    }
+    let q = a.get("query").trim()
+    let found: Vec<bm.core.CategoryInfo> = []
+    let rows: Vec<Vec<str>> = []
+    for c in bm.store.list_categories(a.get("kind"), a.has("include-archived"))? {
+        if bm.core.str_contains_ci(c.name, q) || bm.core.str_contains_ci(c.group_name, q) {
+            rows.push(["${c.id}", c.name.clone(), c.kind.clone(), c.group_name.clone()])
+            found.push(c.clone())
+        }
+    }
+    report(a, found, if rows.is_empty() { "No categories.\n" } else { bm.present.render_table(["ID", "CATEGORY", "KIND", "GROUP"], rows) })
+    0u8
+}
+
+priv fn cmd_balance_set(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    let acct = bm.store.resolve_account(a.get("account"))?
+    let selector = "id:${acct.id}"
+    let target = bm.core.parse_minor(a.get("to"), acct.exponent)?
+    let preview = bm.store.set_balance(selector, target, a.get("date"), a.get("note"), "cli", true)?
+    let from_t = bm.core.format_money(preview.previous_minor, preview.currency, preview.exponent, preview.symbol)
+    let to_t = bm.core.format_money(preview.target_minor, preview.currency, preview.exponent, preview.symbol)
+    let delta_t = bm.core.format_signed_money(preview.delta_minor, preview.currency, preview.exponent, preview.symbol)
+    let change = "${preview.account_name} on ${preview.date}: $from_t → $to_t (adjustment $delta_t)"
+    if a.has("dry-run") {
+        report(a, preview, "Would set $change\n")
+        return 0u8
+    }
+    if preview.changed && !a.has("yes") {
+        if !a.json { return refuse(false, a.path, 4u8, "", "$change needs --yes, once the user has confirmed.") }
+        let env = JsonConfirmEnvelope {
+            schema: SCHEMA,
+            ok: false,
+            command: a.path.clone(),
+            error: JsonConfirmError {
+                code: "confirmation-required",
+                message: "Setting ${preview.account_name} balance adds a labeled equity adjustment; pass --yes after the user confirms.",
+                hint: "Re-run with --yes to commit, or --dry-run to preview.",
+                details: ConfirmBalanceDetails {
+                    account_id: preview.account_id,
+                    account_name: preview.account_name.clone(),
+                    currency: preview.currency.clone(),
+                    previous_minor: preview.previous_minor,
+                    target_minor: preview.target_minor,
+                    delta_minor: preview.delta_minor,
+                    date: preview.date.clone(),
+                },
+            },
+        }
+        print_out("${std.json.encode(env)}\n")
+        return 4u8
+    }
+    let done = bm.store.set_balance(selector, target, preview.date, a.get("note"), "cli", false)?
+    let text = if done.changed { "Set $change, transaction id ${done.adjustment_tx_id}\n" } else { "${done.account_name} is already at $to_t on ${done.date}.\n" }
+    report(a, done, text)
+    0u8
+}
+
+priv fn cmd_balance_reconcile(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    let acct = bm.store.resolve_account(a.get("account"))?
+    let statement = bm.core.parse_minor(a.get("to"), acct.exponent)?
+    let r = bm.store.reconcile_balance("id:${acct.id}", statement, a.get("date"), a.get("note"))?
+    let bal = bm.core.format_money(r.statement_minor, r.currency, r.exponent, r.symbol)
+    let text = "${r.account_name} matches the statement: $bal on ${r.as_of} (${r.reconciled_count} newly reconciled)\n"
+    report(a, r, text)
+    0u8
+}
+
+priv fn cmd_record(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    let spend = a.path == "spend"
+    let acct = bm.store.resolve_account(a.get("account"))?
+    let cur = bm.store.get_currency(a.get_or("currency", acct.currency))?
+    let minor = bm.core.parse_minor(a.get("amount"), cur.exponent)?
+    let cat = a.get_or("category", if spend { "Uncategorized" } else { "Other Income" })
+    let selector = "id:${acct.id}"
+    let t = if spend {
+        bm.store.record_spend_in_currency(selector, cat, minor, cur.code, a.get("date"), a.get("payee"), a.get("note"), "cli", a.get("idempotency-key"))?
+    } else {
+        bm.store.record_income_in_currency(selector, cat, minor, cur.code, a.get("date"), a.get("payee"), a.get("note"), "cli", a.get("idempotency-key"))?
+    }
+    let amount = bm.core.format_money(t.amount_minor, t.currency, t.exponent, t.symbol)
+    let text = "Recorded ${t.kind} $amount, ${t.category_name}, ${t.account_name}, ${t.date} (id ${t.id})\n"
+    report(a, t, text)
+    0u8
+}
+
+priv fn cmd_transfer(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    let from_a = bm.store.resolve_account(a.get("from"))?
+    let to_a = bm.store.resolve_account(a.get("to"))?
+    let minor = bm.core.parse_minor(a.get("amount"), from_a.exponent)?
+    let received: Option<i64> = if a.get("to-amount").is_empty() {
+        .None
+    } else {
+        .Some(bm.core.parse_minor(a.get("to-amount"), to_a.exponent)?)
+    }
+    let t = bm.store.record_transfer("id:${from_a.id}", "id:${to_a.id}", minor, received, a.get("date"), a.get("payee"), a.get("note"), "cli", a.get("idempotency-key"))?
+    let sent = bm.core.format_money(t.amount_minor, t.currency, t.exponent, t.symbol)
+    let arrived = bm.core.format_money(t.to_amount_minor, t.to_currency, t.to_exponent, t.to_symbol)
+    let amounts = if t.currency == t.to_currency { sent } else { "$sent → $arrived" }
+    let text = "Recorded transfer $amounts, ${t.account_name} → ${t.to_account_name}, ${t.date} (id ${t.id})\n"
+    report(a, t, text)
+    0u8
+}
+
+priv fn cmd_tx_list(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    let account_id = if a.get("account").is_empty() { 0i64 } else { bm.store.resolve_account(a.get("account"))?.id }
+    let needle = if a.path == "tx search" { a.pos[0].trim() } else { a.get("search") }
+    if a.path == "tx search" && needle.is_empty() {
+        fail bm.core.Error.InvalidInput { detail: "Enter some text to search for." }
+    }
+    let limit = whole_number(a.get_or("limit", "100"), "--limit", 1i64, 10000i64)?
+    let items = bm.store.list_transactions(account_id, a.get("kind"), needle, a.get("from"), a.get("to"), a.has("include-voided"), limit)?
+    let text = bm.present.render_tx_table(items)
+    report(a, items, text)
+    0u8
+}
+
+priv fn cmd_tx_show(a: Args) -> u8 needs { sql.Db, std.sys.Stdio } fails { bm.core.Error } {
+    let t = bm.store.get_transaction(whole_number(a.pos[0], "The transaction ID", 1i64, std.i64.MAX)?)?
+    let vm = bm.present.format_tx_row(t)
+    let rows: Vec<Vec<str>> = [
+        ["Date", vm.date],
+        ["Amount", vm.amount_text],
+        ["Received", vm.received_text],
+        ["Account", vm.account],
+        ["Category", vm.category],
+        ["Payee", t.payee.clone()],
+        ["Note", t.note.clone()],
+        ["Recorded", "${t.source} by ${t.actor}"],
+        ["Status", if t.voided { "voided" } else if t.reconciled { "reconciled" } else { "not reconciled" }],
+    ]
+    let shown: Vec<Vec<str>> = []
+    for r in rows {
+        if !r[1].is_empty() { shown.push(r.clone()) }
+    }
+    let text = "Transaction ${t.id}, ${t.kind}\n${bm.present.render_table(["", ""], shown)}"
+    report(a, t, text)
+    0u8
+}
+
+priv fn cmd_tx_void(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    let id = whole_number(a.pos[0], "The transaction ID", 1i64, std.i64.MAX)?
+    let t = bm.store.get_transaction(id)?
+    if t.voided || t.kind == "reversal" { fail bm.core.Error.AlreadyVoided { tx_id: id } }
+    let vm = bm.present.format_tx_row(t)
+    let what = "transaction $id (${vm.date}, ${vm.payee}, ${vm.amount_text})"
+    if a.has("dry-run") {
+        report(a, t, "Would void $what.\n")
+        return 0u8
+    }
+    if !a.has("yes") {
+        return refuse(a.json, a.path, 4u8, "confirmation-required", "Voiding $what needs --yes, once the user has confirmed.")
+    }
+    let rev = bm.store.void_transaction(id, a.get("note"), "cli")?
+    let text = "Voided $what with opposite entry ${rev.id}.\n"
+    report(a, rev, text)
+    0u8
+}
+
+priv fn cmd_report(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    if a.path == "report category" {
+        let r = bm.store.report_category(a.get("kind"), a.get("from"), a.get("to"))?
+        let text = bm.present.render_category_report(r)
+        report(a, r, text)
+    } else if a.path == "report monthly-avg" {
+        let r = bm.store.report_monthly_averages()?
+        let text = bm.present.render_monthly_avg(r)
+        report(a, r, text)
+    } else if a.path == "report cashflow" {
+        let r = bm.store.report_cashflow(a.get("from"), a.get("to"))?
+        let text = bm.present.render_cashflow(r)
+        report(a, r, text)
+    } else {
+        let as_of: Option<str> = if a.get("as-of").is_empty() { .None } else { .Some(a.get("as-of")) }
+        let r = bm.store.get_balances(as_of, a.path == "report networth" || a.has("include-archived"))?
+        let text = bm.present.render_balances_table(r)
+        report(a, r, text)
+    }
+    0u8
+}
+
+priv fn run_command(a: Args, db_path: str) -> u8 needs { sql.Db, sql.sqlite.Sqlite, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
+    bm.store.ensure_durability()?
+    if a.path == "init" { return cmd_init(a, db_path)? }
+    if !bm.store.is_initialized()? { fail bm.core.Error.NotInitialized { path: db_path.clone() } }
+    match a.path {
+        "status" => cmd_status(a, db_path)?
+        "currencies list" | "currencies add" => cmd_currencies(a)?
+        "fx list" | "fx set" => cmd_fx(a)?
+        "categories list" | "categories add" => cmd_categories(a)?
+        "balance set" => cmd_balance_set(a)?
+        "balance reconcile" => cmd_balance_reconcile(a)?
+        "spend" | "income" => cmd_record(a)?
+        "transfer" => cmd_transfer(a)?
+        "tx list" | "tx search" => cmd_tx_list(a)?
+        "tx show" => cmd_tx_show(a)?
+        "tx void" => cmd_tx_void(a)?
+        "accounts list" | "accounts add" | "accounts archive" | "accounts restore" => cmd_accounts(a)?
+        _ => cmd_report(a)?
+    }
+}
+
+/// The skill installed for OpenCode, or the copy next to a source checkout.
+priv fn print_skill(json: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let home = std.sys.Env.var("HOME") ?? "."
+    for path in [std.path.join(home, ".config/opencode/skills/bloodmoney/SKILL.md"), "skills/bloodmoney/SKILL.md"] {
+        let text: Option<str> = try { std.sys.Fs.read_text(path)? }
+        if text is .Some(t) {
+            print_out(t)
+            return 0u8
+        }
+    }
+    refuse(json, "skill", 1u8, "not-found", "The skill isn't installed. Install it from the app: Agent, Install skill.")
+}
+
+pub fn run_cli(raw_args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let json = raw_args.contains("--json")
+    let a = match parse_args(raw_args) {
+        .Run { args } => args
+        .Help { text } => {
+            print_out(text)
+            return 0u8
+        }
+        .Version => {
+            print_out("bloodmoney ${bm.core.version()}\n")
+            return 0u8
+        }
+        .Bad { command, message } => return refuse(json, command, 2u8, "invalid-value", message)
+    }
+    if a.path == "skill" { return print_skill(json) }
+
+    let db_path = if a.db.is_empty() { bm.core.ledger_path(std.sys.Env.var("BLOODMONEY_DB"), std.sys.Env.var("HOME")) } else { a.db.clone() }
+    if a.path != "init" && !(std.sys.Fs.exists(db_path) ?? false) {
+        return refuse(json, a.path, 3u8, "no-ledger", "No ledger at $db_path. Create one with `bloodmoney init`.")
+    }
+    try {
+        provide { sql.sqlite.Open(db_path, .{}) } {
+            try { run_command(a, db_path)? } catch {
+                e => {
+                    let code = error_code(e)
+                    refuse(json, a.path, code.0, code.1, bm.core.format_error(e))
+                }
+            }
+        }
+    } catch {
+        e => refuse(json, a.path, 3u8, "io-error", "Can't open the ledger at $db_path: $e")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    run_cli(std.os.args())
+}

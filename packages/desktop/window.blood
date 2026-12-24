@@ -1,0 +1,137 @@
+/// The window: sidebar, current screen, open sheet, toast, and the global shortcuts.
+namespace bm.desktop
+
+priv fn draw_nav_row(p: Palette, mut v: ui.View<Msg>, key: str, sym: str, label: str, active: bool, target: Screen) {
+    let st = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 0.0),
+        radius: 8.0,
+        bg: if active { .Some(p.pill_active) } else { .None },
+        hover_bg: .Some(p.pill_active),
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, gap: 11.0, align: .Center, style: st }) { mut v =>
+        v.on_click(Msg.Go { screen: target })
+        draw_icon(mut v, "ic", sym, 16.0, if active { p.text } else { p.icon_dim })
+        draw_txt(mut v, "lb", label, 14.5, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if active { p.text } else { p.quiet }, .Left, .Fill)
+    }
+}
+
+priv fn draw_sidebar(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(p.sidebar_bg), pad: ui.Insets { left: 12.0, top: 50.0, right: 12.0, bottom: 14.0 } })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: SIDEBAR_W - 1.0 }, h: .Fill, gap: 4.0, style: st }) { mut v =>
+        let bar = v.style(ui.Style {
+            bg: .Some(p.input_bg),
+            hover_bg: .Some(p.pill_active),
+            border: .Some(p.border),
+            border_w: 1.0,
+            radius: 8.0,
+            pad: ui.Insets.xy(11.0, 0.0),
+        })
+        v.row("quick", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, gap: 9.0, align: .Center, style: bar }) { mut v =>
+            v.on_click(Msg.QuickOpen)
+            draw_icon(mut v, "ic", "plus", 14.0, p.faint)
+            draw_txt(mut v, "t", "Quick entry", 14.0, ui.FACE_REGULAR, p.quiet, .Left, .Fill)
+            draw_txt(mut v, "k", "⌘N", 12.5, ui.FACE_MEDIUM, p.faint, .Right, .Hug)
+        }
+        v.spacer("sp", .Fill, .Fixed { pt: 12.0 })
+        draw_nav_row(p, mut v, "nav_ov", "chart.bar", "Overview", s.screen == .Overview, .Overview)
+        draw_nav_row(p, mut v, "nav_tx", "list.bullet.rectangle", "Ledger", s.screen == .Ledger, .Ledger)
+        draw_nav_row(p, mut v, "nav_bl", "building.columns", "Balances", s.screen == .Balances, .Balances)
+        draw_nav_row(p, mut v, "nav_cu", "dollarsign.arrow.circlepath", "Currencies", s.screen == .Currencies, .Currencies)
+        draw_nav_row(p, mut v, "nav_ag", "sparkles", "Agent", s.screen == .Agent, .Agent)
+        v.spacer("grow", .Fill, .Fill)
+        v.row("foot", ui.Box { align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 10.0, top: 0.0, right: 4.0, bottom: 0.0 } }) { mut v =>
+            v.col("l", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+                v.row("st", ui.Box { w: .Hug, gap: 7.0, align: .Center }) { mut v =>
+                    draw_dot(mut v, "dot", if s.sync_ok { p.ok } else { p.danger })
+                    draw_txt(mut v, "t", if s.sync_ok { "Local ledger" } else { "Can't read the ledger" }, 12.0, ui.FACE_REGULAR, p.quiet, .Left, .Hug)
+                }
+                draw_txt(mut v, "v", "v${bm.core.version()}", 11.5, ui.FACE_REGULAR, p.faint, .Left, .Hug)
+            }
+            icon_btn(p, mut v, "ref", "arrow.clockwise", "Refresh", Msg.RefreshNow)
+        }
+    }
+    draw_vline(p, mut v, "sb_div")
+}
+
+priv fn draw_toast(t: Toast, p: Palette, mut v: ui.View<Msg>) {
+    let place = ui.Box {
+        w: .Fill,
+        h: .Hug,
+        justify: .End,
+        pad: ui.Insets { left: SIDEBAR_W + PAGE_PAD, top: 6.0, right: PAGE_PAD, bottom: 0.0 },
+        style: v.style(ui.Style { overlay: true, blocks_input: false }),
+    }
+    v.row("toast", place) { mut v =>
+        let st = v.style(ui.Style {
+            bg: .Some(p.menu_bg),
+            border: .Some(if t.ok { p.border } else { p.danger }),
+            border_w: 1.0,
+            radius: 8.0,
+            pad: ui.Insets { left: 14.0, top: 4.0, right: 6.0, bottom: 4.0 },
+            shadow_blur: 18.0,
+            shadow_dy: 6.0,
+            shadow_alpha: 0.45,
+        })
+        v.row("card", ui.Box { w: .Hug, max_w: 520.0, gap: 10.0, align: .Center, style: st }) { mut v =>
+            draw_icon(mut v, "ic", if t.ok { "checkmark.circle.fill" } else { "exclamationmark.triangle.fill" }, 13.0, if t.ok { p.ok } else { p.danger })
+            draw_txt(mut v, "t", t.text, 12.5, ui.FACE_REGULAR, p.text, .Left, .Hug)
+            icon_btn(p, mut v, "x", "xmark", "Dismiss", Msg.ToastClose)
+        }
+    }
+}
+
+/// Shortcuts of the window itself. An open sheet or menu brings its own and silences these.
+priv fn draw_shortcuts(s: State, mut v: ui.View<Msg>) {
+    if s.modal != .None || s.pick != .None { return }
+    let cmd = ui.Mods { cmd: true }
+    v.key(ui.KeyIn.Char { ch: 'n' }, cmd, Msg.QuickOpen)
+    v.key(ui.KeyIn.Char { ch: '1' }, cmd, Msg.Go { screen: .Overview })
+    v.key(ui.KeyIn.Char { ch: '2' }, cmd, Msg.Go { screen: .Ledger })
+    v.key(ui.KeyIn.Char { ch: '3' }, cmd, Msg.Go { screen: .Balances })
+    v.key(ui.KeyIn.Char { ch: '4' }, cmd, Msg.Go { screen: .Currencies })
+    v.key(ui.KeyIn.Char { ch: '5' }, cmd, Msg.Go { screen: .Agent })
+    v.key(ui.KeyIn.Char { ch: ',' }, cmd, Msg.Go { screen: .Agent })
+    if !s.fx_code.is_empty() {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.FxEditCancel)
+    } else if s.pending_void > 0i64 {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.VoidCancel)
+    } else if s.toast.is_some() {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.ToastClose)
+    }
+}
+
+pub fn draw(_win: Win, s: State, mut v: ui.View<Msg>) {
+    let p = dark_palette()
+    draw_shortcuts(s, mut v)
+    let bg = v.style(ui.Style { bg: .Some(p.canvas_bg) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: bg }) { mut v =>
+        // Under the menu but over the rest of the page, so it is declared before the page.
+        if s.modal == .None && s.pick != .None { draw_menu_catcher(mut v) }
+        v.row("shell", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            draw_sidebar(s, p, mut v)
+            v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                v.col("page", ui.Box {
+                    w: .Fill,
+                    max_w: PAGE_MAX_W + (PAGE_PAD * 2.0),
+                    gap: 12.0,
+                    pad: ui.Insets { left: PAGE_PAD, top: 46.0, right: PAGE_PAD, bottom: 32.0 },
+                }) { mut v =>
+                    match s.screen {
+                        .Overview => draw_overview(s, p, mut v)
+                        .Ledger => draw_ledger(s, p, mut v)
+                        .Balances => draw_balances(s, p, mut v)
+                        .Currencies => draw_currencies(s, p, mut v)
+                        .Agent => draw_agent(s, p, mut v)
+                    }
+                }
+            }
+        }
+        match s.modal {
+            .None => ()
+            .Quick => draw_quick_sheet(s, p, mut v)
+            .Account => draw_account_sheet(s, p, mut v)
+            .Currency => draw_currency_sheet(s, p, mut v)
+        }
+        if s.toast is .Some(t) { draw_toast(t, p, mut v) }
+    }
+}

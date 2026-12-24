@@ -1,0 +1,380 @@
+namespace bm.store
+
+/// Noon UTC on 2026-12-24, in Belgrade.
+priv layer Dec24: std.sys.Clock {
+    fn now() -> u64 { 0u64 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1798113600000000000i64 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 3600i64 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+/// 23:30 UTC on 2026-12-31: already 2027 in Belgrade.
+priv layer NewYearInBelgrade: std.sys.Clock {
+    fn now() -> u64 { 0u64 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1798759800000000000i64 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 3600i64 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+test "init, accounts, spend, income, transfer, and double-entry invariant" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Test Ledger", "USD")?
+        assert is_initialized()?
+
+        let chk = add_account("Chase Checking", "asset", "USD", "Chase", "1234", 500000i64, "2026-12-01", "test")?
+        assert chk.balance_minor == 500000i64
+
+        let card = add_account("Sapphire Card", "liability", "USD", "Chase", "9911", 20000i64, "2026-12-01", "test")?
+        assert card.balance_minor == 20000i64
+
+        let _ = record_spend("Chase Checking", "Groceries", 4250i64, "2026-12-10", "Trader Joe's", "weekly", "test", "k1")?
+        // Idempotent replay with same key does not duplicate
+        let _ = record_spend("Chase Checking", "Groceries", 4250i64, "2026-12-10", "Trader Joe's", "weekly", "test", "k1")?
+
+        let _ = record_income("Chase Checking", "Salary", 300000i64, "2026-12-15", "Acme Corp", "", "test", "k2")?
+        let _ = record_spend("Sapphire Card", "Dining", 6000i64, "2026-12-16", "Bistro", "", "test", "k3")?
+        let _ = record_transfer("Chase Checking", "Sapphire Card", 10000i64, .None, "2026-12-18", "Card payment", "", "test", "k4")?
+
+        let bals = get_balances(.None, false)?
+        // Checking: 5000.00 - 42.50 + 3000.00 - 100.00 = 7857.50
+        assert bals.assets_base_minor == 785750i64
+        // Card: 200.00 + 60.00 - 100.00 = 160.00 owed
+        assert bals.liabilities_base_minor == 16000i64
+        assert bals.net_worth_base_minor == 769750i64
+
+        // Cashflow excludes transfers & opening balances
+        let cf = report_cashflow("2026-12-01", "2026-12-31")?
+        assert cf.income_minor == 300000i64
+        assert cf.expense_minor == 10250i64
+        assert cf.net_minor == 289750i64
+
+        assert verify_ledger_balanced()? == 0i64
+    }
+}
+
+test "balance set creates equity adjustment without distorting spending" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Personal", "USD")?
+        let _ = add_account("Checking", "asset", "USD", "", "", 524385i64, "2026-12-01", "test")?
+
+        // Dry run does not mutate
+        let preview = set_balance("Checking", 512040i64, "2026-12-24", "check", "test", true)?
+        assert preview.dry_run
+        assert preview.delta_minor == -12345i64
+        assert resolve_account("Checking")?.balance_minor == 524385i64
+
+        // Actual set
+        let res = set_balance("Checking", 512040i64, "2026-12-24", "bank balance", "test", false)?
+        assert res.changed
+        assert res.delta_minor == -12345i64
+        assert res.adjustment_tx_id > 0i64
+        assert resolve_account("Checking")?.balance_minor == 512040i64
+
+        // Expense report stays 0; adjustment tracked separately
+        let cf = report_cashflow("2026-12-01", "2026-12-31")?
+        assert cf.expense_minor == 0i64
+        assert cf.adjustment_minor == -12345i64
+        assert verify_ledger_balanced()? == 0i64
+    }
+}
+
+test "multi-currency accounts (EUR, RSD, USDT) convert to USD base accurately" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Multi", "USD")?
+        let _ = set_fx_rate("EUR", 110i64, 100i64, "2026-12-01", "manual")?
+        let _ = set_fx_rate("RSD", 1i64, 100i64, "2026-12-01", "manual")?
+
+        let eur = add_account("Revolut EUR", "asset", "EUR", "Revolut", "", 100000i64, "2026-12-01", "test")?
+        assert eur.balance_minor == 100000i64
+        assert eur.base_balance_minor == 110000i64
+
+        let rsd = add_account("Cash RSD", "asset", "RSD", "", "", 1000000i64, "2026-12-01", "test")?
+        assert rsd.balance_minor == 1000000i64
+        assert rsd.base_balance_minor == 10000i64
+
+        let usdt = add_account("Wallet USDT", "asset", "USDT", "", "", 50000i64, "2026-12-01", "test")?
+        assert usdt.base_balance_minor == 50000i64
+
+        // Spend 10.00 EUR -> 11.00 USD expense
+        let _ = record_spend("Revolut EUR", "Coffee", 1000i64, "2026-12-05", "Cafe", "", "test", "")?
+        let cf = report_cashflow("2026-12-01", "2026-12-31")?
+        assert cf.expense_minor == 1100i64
+
+        // Cross-currency spend: buy something for 2,000.00 RSD (rate 1/100 -> $20.00) paid with USD card!
+        let _ = add_account("USD Card", "asset", "USD", "", "", 10000i64, "2026-12-01", "test")?
+        let xtx = record_spend_in_currency("USD Card", "Dining", 200000i64, "RSD", "2026-12-06", "Belgrade Cafe", "lunch", "test", "")?
+        assert xtx.currency == "USD"
+        assert xtx.amount_minor == 2000i64
+        assert xtx.note.contains("2,000.00 RSD")
+        assert resolve_account("USD Card")?.balance_minor == 8000i64
+        assert verify_ledger_balanced()? == 0i64
+    }
+}
+
+test "reconcile and append-only void" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Rec", "USD")?
+        let _ = add_account("Checking", "asset", "USD", "", "", 100000i64, "2026-12-01", "test")?
+        let tx = record_spend("Checking", "Groceries", 2500i64, "2026-12-05", "Market", "", "test", "")?
+
+        // Mismatch fails without modifying balances
+        let bad = try reconcile_balance("Checking", 99000i64, "2026-12-10", "")
+        assert bad.is_err()
+
+        // Exact match succeeds
+        let ok = reconcile_balance("Checking", 97500i64, "2026-12-10", "dec statement")?
+        assert ok.matched
+        assert ok.reconciled_count == 2i64
+
+        // Void reverses balance cleanly
+        let _ = void_transaction(tx.id, "wrong amount", "test")?
+        assert resolve_account("Checking")?.balance_minor == 100000i64
+        assert verify_ledger_balanced()? == 0i64
+
+        // Double void rejected
+        let again = try void_transaction(tx.id, "again", "test")
+        assert again.is_err()
+
+        // Voiding a reversal itself is rejected
+        let revs = list_transactions(0i64, "reversal", "", "", "", true, 10i64)?
+        assert revs.len() == 1u64
+        let void_rev = try void_transaction(revs[0].id, "nope", "test")
+        assert void_rev.is_err()
+
+        // Negative spend is rejected
+        let neg = try record_spend("Checking", "Groceries", -100i64, "2026-12-06", "Bad", "", "test", "")
+        assert neg.is_err()
+
+        // Duplicate currency overwrite is rejected
+        let dup_cur = try add_currency("USD", 8u8, "crypto", "Fake", "$")
+        assert dup_cur.is_err()
+    }
+}
+
+test "property: random spend/income/balance-set sequences keep ledger balanced" {
+    let tape = std.tape.fresh(42u64)
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Prop", "USD")?
+        let _ = add_account("Checking", "asset", "USD", "", "", 100000i64, "2026-12-01", "prop")?
+        let _ = add_account("Card", "liability", "USD", "", "", 0i64, "2026-12-01", "prop")?
+        for _ in 0u64..20u64 {
+            let op = tape.pick(4u64)
+            let amt = (tape.pick(50000u64) + 1u64).to_i64()
+            if op == 0u64 {
+                let _ = record_spend("Checking", "Groceries", amt, "2026-12-10", "Shop", "", "prop", "")?
+            } else if op == 1u64 {
+                let _ = record_income("Checking", "Salary", amt, "2026-12-10", "Work", "", "prop", "")?
+            } else if op == 2u64 {
+                let _ = record_transfer("Checking", "Card", amt, .None, "2026-12-10", "Pay", "", "prop", "")?
+            } else {
+                let _ = set_balance("Checking", amt, "2026-12-10", "sync", "prop", false)?
+            }
+            assert verify_ledger_balanced()? == 0i64
+        }
+    }
+}
+
+test "today and the default date follow the user's own time zone" {
+    provide { NewYearInBelgrade, sql.sqlite.Memory } {
+        init_ledger("Zone", "USD")?
+        assert today_iso() == "2027-01-01"
+        let _ = add_account("Cash", "asset", "USD", "", "", 10000i64, "", "test")?
+        assert record_spend("Cash", "Coffee", 300i64, "", "", "", "test", "")?.date == "2027-01-01"
+    }
+}
+
+test "a transfer that lands in the base currency is worth what arrived" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Transfer", "USD")?
+        let _ = set_fx_rate("EUR", 110i64, 100i64, "2026-12-01", "manual")?
+        let _ = add_account("Euro", "asset", "EUR", "", "", 20000i64, "2026-12-01", "test")?
+        let _ = add_account("Dollar", "asset", "USD", "", "", 10000i64, "2026-12-01", "test")?
+        let t = record_transfer("Euro", "Dollar", 10000i64, .Some(10700i64), "2026-12-05", "", "", "test", "")?
+        assert t.to_amount_minor == 10700i64 && t.to_currency == "USD"
+        assert preview_transfer("Euro", "Dollar", 10000i64, "2026-12-05")? == 11000i64
+
+        let usd = resolve_account("Dollar")?
+        assert usd.balance_minor == 20700i64
+        assert usd.base_balance_minor == 20700i64
+        // 100.00 EUR left at 1.10, plus 207.00 USD
+        assert get_balances(.None, false)?.net_worth_base_minor == 31700i64
+        assert verify_ledger_balanced()? == 0i64
+
+        let _ = add_account("Second Dollar", "asset", "USD", "", "", 0i64, "", "test")?
+        let fee = try record_transfer("Dollar", "Second Dollar", 1000i64, .Some(900i64), "", "", "", "test", "")
+        assert fee.is_err()
+    }
+}
+
+test "voiding an old entry clears it from its own month and leaves this month alone" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Void", "USD")?
+        let _ = add_account("Checking", "asset", "USD", "", "", 100000i64, "2026-10-01", "test")?
+        let tx = record_spend("Checking", "Groceries", 5000i64, "2026-11-10", "Market", "", "test", "")?
+        let rev = void_transaction(tx.id, "duplicate", "test")?
+        assert rev.date == "2026-11-10"
+        for month in [("2026-11-01", "2026-11-30"), ("2026-12-01", "2026-12-31")] {
+            let cf = report_cashflow(month.0, month.1)?
+            assert cf.expense_minor == 0i64 && cf.tx_count == 0i64
+            assert report_category("expense", month.0, month.1)?.rows.is_empty()
+        }
+        assert get_balances(.Some("2026-11-30"), false)?.net_worth_base_minor == 100000i64
+        assert report_monthly_averages()?.months_counted == 0i64
+        assert list_transactions(0i64, "", "", "", "", false, 10i64)?.len() == 1u64
+        assert list_transactions(0i64, "", "", "", "", true, 10i64)?.len() == 3u64
+    }
+}
+
+test "a backdated balance is the balance on that day, and later entries still count" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Backdate", "USD")?
+        let _ = add_account("Checking", "asset", "USD", "", "", 10000i64, "2026-11-01", "test")?
+        let _ = record_income("Checking", "Salary", 3000i64, "2026-12-01", "", "", "test", "")?
+        let res = set_balance("Checking", 20000i64, "2026-11-15", "", "test", false)?
+        assert res.previous_minor == 10000i64 && res.delta_minor == 10000i64
+        assert get_balances(.Some("2026-11-15"), false)?.net_worth_base_minor == 20000i64
+        assert resolve_account("Checking")?.balance_minor == 23000i64
+    }
+}
+
+test "entries dated in the future wait for their day" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Future", "USD")?
+        let _ = add_account("Checking", "asset", "USD", "", "", 10000i64, "2026-12-01", "test")?
+        let _ = record_spend("Checking", "Housing", 4000i64, "2027-01-02", "Rent", "", "test", "")?
+        assert get_balances(.None, false)?.net_worth_base_minor == 10000i64
+        assert get_balances(.Some("2027-01-02"), false)?.net_worth_base_minor == 6000i64
+        let series = daily_chart_series(30i64)?
+        assert series.len() == 30u64
+        assert series[29].date == "2026-12-24" && series[29].net_worth_minor == 10000i64
+        assert report_monthly_averages()?.months_counted == 0i64
+    }
+}
+
+test "the chart values every day at today's rate and ends at the current net worth" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Chart", "USD")?
+        let _ = set_fx_rate("EUR", 100i64, 100i64, "2026-12-01", "manual")?
+        let _ = add_account("Euro", "asset", "EUR", "", "", 10000i64, "2026-12-01", "test")?
+        let _ = add_account("Card", "liability", "USD", "", "", 2000i64, "2026-12-10", "test")?
+        let _ = record_spend("Euro", "Dining", 1000i64, "2026-12-20", "", "", "test", "")?
+        let _ = set_fx_rate("EUR", 120i64, 100i64, "2026-12-23", "manual")?
+        let series = daily_chart_series(30i64)?
+        // 2026-11-25 is the first day
+        assert series[0].date == "2026-11-25" && series[0].net_worth_minor == 0i64
+        assert series[6].net_worth_minor == 12000i64
+        assert series[15].net_worth_minor == 10000i64
+        assert series[25].expense_minor == 1000i64
+        assert series[29].net_worth_minor == 8800i64
+        assert get_balances(.None, false)?.net_worth_base_minor == 8800i64
+        // A shorter window starts from everything that came before it
+        assert daily_chart_series(2i64)?[0].net_worth_minor == 8800i64
+    }
+}
+
+test "monthly averages skip the unfinished month once a full one exists" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Avg", "USD")?
+        let _ = add_account("Checking", "asset", "USD", "", "", 1000000i64, "2026-09-01", "test")?
+        let _ = record_spend("Checking", "Groceries", 900i64, "2026-12-02", "", "", "test", "")?
+        let only = report_monthly_averages()?
+        assert only.partial && only.months_counted == 1i64 && only.avg_monthly_expense_minor == 900i64
+        let _ = record_spend("Checking", "Groceries", 10000i64, "2026-10-02", "", "", "test", "")?
+        let _ = record_spend("Checking", "Groceries", 20000i64, "2026-11-02", "", "", "test", "")?
+        let avg = report_monthly_averages()?
+        assert !avg.partial && avg.months_counted == 2i64
+        assert avg.avg_monthly_expense_minor == 15000i64
+        assert avg.from_month == "2026-10" && avg.to_month == "2026-11"
+    }
+}
+
+test "selectors never guess between a name, an ID and a card number" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Selectors", "USD")?
+        let first = add_account("Main", "asset", "USD", "", "4242", 0i64, "", "test")?
+        let named = add_account("${first.id}", "asset", "USD", "", "", 0i64, "", "test")?
+        let clash = try resolve_account("${first.id}")
+        assert clash is .Err(bm.core.Error.AmbiguousSelector { .. })
+        assert resolve_account("id:${first.id}")?.id == first.id
+        assert resolve_account("id:${named.id}")?.id == named.id
+        assert resolve_account("4242")?.id == first.id
+        assert resolve_account("mai")?.id == first.id
+
+        let _ = add_account("Наличные", "asset", "RSD", "", "", 0i64, "", "test")?
+        assert resolve_account("наличные")?.name == "Наличные"
+        assert (try add_account("НАЛИЧНЫЕ", "asset", "RSD", "", "", 0i64, "", "test")) is .Err(bm.core.Error.DuplicateName { .. })
+        let _ = add_category("Кофейня", "expense", "")?
+        assert (try add_category("кофейня", "expense", "")) is .Err(bm.core.Error.DuplicateName { .. })
+        let _ = record_spend("наличные", "кофейня", 45000i64, "", "Кафана", "", "test", "")?
+        assert list_transactions(0i64, "", "КАФАНА", "", "", false, 10i64)?.len() == 1u64
+        assert list_transactions(0i64, "", "кофейня", "", "", false, 10i64)?.len() == 1u64
+    }
+}
+
+test "bad input is refused instead of recorded or ignored" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Strict", "USD")?
+        assert (try init_ledger("Strict", "EUR")) is .Err(bm.core.Error.BaseCurrencyLocked { .. })
+        init_ledger("Strict", "")?
+        init_ledger("Strict", "usd")?
+        assert (try add_category("  ", "expense", "")).is_err()
+        assert (try add_account(" ", "asset", "USD", "", "", 0i64, "", "test")).is_err()
+        assert (try list_transactions(0i64, "bogus", "", "", "", false, 10i64)).is_err()
+        assert (try list_categories("bogus", false)).is_err()
+        assert (try report_category("expense", "2026-12-31", "2026-12-01")).is_err()
+
+        let _ = add_account("Cash", "asset", "USD", "", "", 10000i64, "", "test")?
+        let spend = record_spend("Cash", "Coffee", 500i64, "", "", "", "test", "key")?
+        assert record_spend("Cash", "Coffee", 500i64, "", "", "", "test", "key")?.id == spend.id
+        assert (try record_income("Cash", "Salary", 500i64, "", "", "", "test", "key")) is .Err(bm.core.Error.IdempotencyConflict { .. })
+        assert (try record_spend("Cash", "Coffee", 900i64, "", "", "", "test", "key")) is .Err(bm.core.Error.IdempotencyConflict { .. })
+        assert resolve_account("Cash")?.balance_minor == 9500i64
+    }
+}
+
+test "a failed write leaves nothing behind" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Rollback", "USD")?
+        let _ = add_currency("XYZ", 2u8, "other", "", "")?
+        // The account row is inserted first, then the opening entry fails for want of a rate.
+        assert (try add_account("Odd", "asset", "XYZ", "", "", 100i64, "", "test")) is .Err(bm.core.Error.FxRateMissing { .. })
+        assert (try resolve_account("Odd")).is_err()
+        let ok = add_account("Fine", "asset", "USD", "", "", 100i64, "", "test")?
+        assert ok.balance_minor == 100i64
+    }
+}
+
+test "a released migration is never edited" {
+    // Ledgers on people's disks hold these checksums and refuse to open when one changes. When this
+    // fails, put the old text back and add a new migration instead.
+    let released: Vec<(i64, str)> = [
+        (1i64, "6de4d8c31a932cd050b37e71fe036ea53adbe8db727f0341f12060a66861eea9"),
+        (2i64, "4a5ecb73ed8341b014b05e0a4d395779596651cfc33ca7ba1c6329fd942029b9"),
+    ]
+    let all = migrations()
+    assert all.len() >= released.len()
+    for i in 0u64..released.len() {
+        assert all[i].version == released[i].0
+        assert sql.Migration.checksum(all[i].up) == released[i].1
+    }
+}
+
+test "a ledger from the first version is upgraded on open" {
+    provide { Dec24, sql.sqlite.Memory } {
+        let first: Vec<sql.Migration> = []
+        for m in migrations() {
+            if m.version == 1i64 { first.push(m.clone()) }
+        }
+        let _ = sql.migrate(first)?
+        // Everything but the missing triggers is already there, so this only fills in the defaults.
+        init_ledger("Old", "USD")?
+        let _ = add_account("Checking", "asset", "USD", "", "", 10000i64, "2026-12-01", "test")?
+        let _ = record_spend("Checking", "Groceries", 500i64, "2026-12-02", "Shop", "", "test", "")?
+
+        init_ledger("Old", "")?
+        assert resolve_account("Checking")?.balance_minor == 9500i64
+        let edited = try sql.exec("UPDATE transactions SET payee = 'x'", [])
+        assert edited.is_err()
+        assert verify_ledger_balanced()? == 0i64
+    }
+}

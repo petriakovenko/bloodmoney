@@ -1,0 +1,186 @@
+namespace bm.store
+
+// ---- Balances: reading, setting, reconciling ----
+
+pub fn get_balances(as_of_opt: Option<str>, include_archived: bool) -> bm.core.BalancesReport needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let base = get_base_currency()?
+    let as_of = match as_of_opt {
+        .Some(d) => bm.core.validate_date(d)?
+        .None => today_iso()
+    }
+    // Totals always cover archived accounts that still hold money, even when those aren't listed.
+    let assets: i64 = 0i64
+    let liabilities: i64 = 0i64
+    let visible: Vec<bm.core.AccountInfo> = []
+    for a in list_accounts(true, .Some(as_of.clone()))? {
+        if a.account_type == "asset" {
+            assets = bm.core.checked_add_i64(assets, a.base_balance_minor)?
+        } else {
+            liabilities = bm.core.checked_add_i64(liabilities, a.base_balance_minor)?
+        }
+        if include_archived || !a.archived { visible.push(a.clone()) }
+    }
+    bm.core.BalancesReport {
+        as_of,
+        base_currency: base.code,
+        base_exponent: base.exponent,
+        base_symbol: base.symbol,
+        accounts: visible,
+        assets_base_minor: assets,
+        liabilities_base_minor: liabilities,
+        net_worth_base_minor: bm.core.checked_sub_i64(assets, liabilities)?,
+    }
+}
+
+/// Sum of an account's postings dated on or before `date`, in ledger signs.
+priv fn ledger_balance_on(account_id: i64, date: str) -> i64 needs { sql.Db } fails { bm.core.Error } {
+    db_scalar<i64>(
+        "SELECT COALESCE(SUM(p.amount_minor), 0) FROM postings p JOIN transactions t ON t.id = p.transaction_id WHERE p.account_id = ? AND t.date <= ?",
+        [sql.int(account_id), sql.text(date)],
+    )?
+}
+
+/// State that an account's natural balance at the end of `date` was `target_natural_minor` (positive
+/// owed for liabilities). Records a balance snapshot and, when the ledger disagrees, one explicit
+/// Equity:Balance Adjustments entry on that date. Entries dated later still apply on top.
+pub fn set_balance(
+    account_sel: str,
+    target_natural_minor: i64,
+    date_raw: str,
+    note: str,
+    actor: str,
+    dry_run: bool,
+) -> bm.core.BalanceSetResult needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let acct = resolve_account(account_sel)?
+    refuse_archived(acct)?
+    let base = get_base_currency()?
+    let date = date_or_today(date_raw)?
+    let sign = if acct.account_type == "liability" { -1i64 } else { 1i64 }
+    let target_ledger = sign * target_natural_minor
+
+    // (ledger balance before, adjustment transaction or 0, snapshot or 0)
+    let done = if dry_run {
+        (ledger_balance_on(acct.id, date)?, 0i64, 0i64)
+    } else {
+        write_tx { tx =>
+            provide { sql.InTx(tx) } {
+                let before = ledger_balance_on(acct.id, date)?
+                let delta = bm.core.checked_sub_i64(target_ledger, before)?
+                let adj_id: i64 = 0i64
+                if delta != 0i64 {
+                    let base_delta = non_zero_base(delta, acct.currency, acct.exponent, date)?
+                    adj_id = insert_tx(TxDraft {
+                        kind: "adjustment",
+                        date: date.clone(),
+                        payee: "Balance Adjustment",
+                        note: note.trim(),
+                        source: "balance_adjustment",
+                        actor: non_blank(actor, "cli"),
+                        idempotency_key: "",
+                        reverses_id: .None,
+                    })?
+                    insert_leg(adj_id, 1i64, acct.id, acct.currency, delta, base_delta, .None)?
+                    insert_leg(adj_id, 2i64, system_account_id("balance_adjustment")?, base.code, -base_delta, -base_delta, .None)?
+                }
+                let snap_id = insert_snapshot(acct, target_ledger, date, adj_id, "manual", note)?
+                bump_rev()?
+                (before, adj_id, snap_id)
+            }
+        }?
+    }
+    let previous = sign * done.0
+    let delta = bm.core.checked_sub_i64(target_natural_minor, previous)?
+    bm.core.BalanceSetResult {
+        changed: delta != 0i64,
+        dry_run,
+        account_id: acct.id,
+        account_name: acct.name,
+        currency: acct.currency,
+        exponent: acct.exponent,
+        symbol: acct.symbol,
+        previous_minor: previous,
+        target_minor: target_natural_minor,
+        delta_minor: delta,
+        adjustment_tx_id: done.1,
+        snapshot_id: done.2,
+        date,
+    }
+}
+
+priv fn insert_snapshot(
+    acct: bm.core.AccountInfo,
+    ledger_minor: i64,
+    as_of: str,
+    adjustment_tx_id: i64,
+    source: str,
+    note: str,
+) -> i64 needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let last_tx = match db_scalar<i64>("SELECT COALESCE(MAX(id), 0) FROM transactions WHERE date <= ?", [sql.text(as_of)])? {
+        0i64 => sql.null()
+        id => sql.int(id)
+    }
+    let adjustment = if adjustment_tx_id > 0i64 { sql.int(adjustment_tx_id) } else { sql.null() }
+    db_scalar<i64>(
+        "INSERT INTO balance_snapshots(account_id, currency, balance_minor, as_of, as_of_tx_id, adjustment_tx_id, source, note, recorded_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        [
+            sql.int(acct.id), sql.text(acct.currency), sql.int(ledger_minor), sql.text(as_of),
+            last_tx, adjustment, sql.text(source), sql.text(note.trim()), sql.int(now_ms()),
+        ],
+    )?
+}
+
+/// Strict statement reconciliation: checks the exact balance on `as_of` and marks its postings
+/// reconciled. Never adjusts anything; a difference fails with `ReconcileMismatch`.
+pub fn reconcile_balance(
+    account_sel: str,
+    statement_natural_minor: i64,
+    as_of_raw: str,
+    note: str,
+) -> bm.core.ReconcileResult needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let acct = resolve_account(account_sel)?
+    refuse_archived(acct)?
+    let as_of = date_or_today(as_of_raw)?
+    let sign = if acct.account_type == "liability" { -1i64 } else { 1i64 }
+    let ts = now_ms()
+    let done = write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            let ledger = ledger_balance_on(acct.id, as_of)?
+            let book = sign * ledger
+            let delta = bm.core.checked_sub_i64(statement_natural_minor, book)?
+            if delta != 0i64 {
+                fail bm.core.Error.ReconcileMismatch {
+                    account: acct.name.clone(),
+                    book: bm.core.format_money(book, acct.currency, acct.exponent, acct.symbol),
+                    statement: bm.core.format_money(statement_natural_minor, acct.currency, acct.exponent, acct.symbol),
+                    diff: bm.core.format_signed_money(delta, acct.currency, acct.exponent, acct.symbol),
+                }
+            }
+            let updated = db_exec(
+                "UPDATE postings SET reconciled_at = ? WHERE account_id = ? AND reconciled_at IS NULL AND transaction_id IN (SELECT id FROM transactions WHERE date <= ?)",
+                [sql.int(ts), sql.int(acct.id), sql.text(as_of)],
+            )?
+            let snap_id = insert_snapshot(acct, ledger, as_of, 0i64, "statement", note)?
+            bump_rev()?
+            (updated, snap_id)
+        }
+    }?
+    bm.core.ReconcileResult {
+        matched: true,
+        account_id: acct.id,
+        account_name: acct.name,
+        currency: acct.currency,
+        exponent: acct.exponent,
+        symbol: acct.symbol,
+        book_minor: statement_natural_minor,
+        statement_minor: statement_natural_minor,
+        delta_minor: 0i64,
+        reconciled_count: done.0,
+        snapshot_id: done.1,
+        as_of,
+    }
+}
+
+/// Double-entry invariant: the base amounts of all postings always sum to 0.
+pub fn verify_ledger_balanced() -> i64 needs { sql.Db } fails { bm.core.Error } {
+    db_scalar<i64>("SELECT COALESCE(SUM(base_amount_minor), 0) FROM postings", [])?
+}

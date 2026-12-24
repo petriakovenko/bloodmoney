@@ -1,0 +1,314 @@
+namespace bm.store
+
+// ---- Currencies and exchange rates ----
+
+@derive(sql.Row)
+priv struct CurrencyRow {
+    pub code: str
+    pub exponent: i64
+    pub kind: str
+    pub name: str
+    pub symbol: str
+}
+
+@derive(sql.Row)
+priv struct FxRow {
+    pub id: i64
+    pub base_currency: str
+    pub quote_currency: str
+    pub rate_num: i64
+    pub rate_den: i64
+    pub as_of: str
+    pub source: str
+}
+
+priv fn CurrencyRow.info(r: CurrencyRow) -> bm.core.Currency {
+    bm.core.Currency {
+        code: r.code.clone(),
+        exponent: r.exponent.to_u8(),
+        kind: r.kind.clone(),
+        name: r.name.clone(),
+        symbol: r.symbol.clone(),
+    }
+}
+
+priv fn FxRow.info(r: FxRow) -> bm.core.FxRateInfo {
+    bm.core.FxRateInfo {
+        id: r.id,
+        base_currency: r.base_currency.clone(),
+        quote_currency: r.quote_currency.clone(),
+        rate_num: r.rate_num,
+        rate_den: r.rate_den,
+        as_of: r.as_of.clone(),
+        source: r.source.clone(),
+    }
+}
+
+pub fn get_currency(code: str) -> bm.core.Currency needs { sql.Db } fails { bm.core.Error } {
+    let wanted = code.trim()
+    let row = db_query_opt<CurrencyRow>(
+        "SELECT code, exponent, kind, name, symbol FROM currencies WHERE upper(code) = upper(?)",
+        [sql.text(wanted)],
+    )?
+    match row {
+        .Some(r) => r.info()
+        .None => fail bm.core.Error.CurrencyNotFound { code: wanted }
+    }
+}
+
+pub fn list_currencies() -> Vec<bm.core.Currency> needs { sql.Db } fails { bm.core.Error } {
+    let rows = db_query_as<CurrencyRow>("SELECT code, exponent, kind, name, symbol FROM currencies ORDER BY code ASC", [])?
+    let out: Vec<bm.core.Currency> = []
+    for r in rows { out.push(r.info()) }
+    out
+}
+
+pub fn add_currency(
+    code: str,
+    exponent: u8,
+    kind: str,
+    name: str,
+    symbol: str,
+) -> bm.core.Currency needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    add_currency_with_rate(code, exponent, kind, name, symbol, 0i64, 0i64, "", "")?
+}
+
+/// Insert a new currency and (when `rate_num > 0`) its first FX rate in one transaction.
+/// Refuses to overwrite an existing currency, which would corrupt the exponent of old postings.
+pub fn add_currency_with_rate(
+    code: str,
+    exponent: u8,
+    kind: str,
+    name: str,
+    symbol: str,
+    rate_num: i64,
+    rate_den: i64,
+    as_of: str,
+    source: str,
+) -> bm.core.Currency needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let c = bm.core.validate_currency_code(code)?
+    if exponent > 18u8 {
+        fail bm.core.Error.InvalidInput { detail: "Decimal places must be between 0 and 18." }
+    }
+    let k = kind.trim()
+    if k != "fiat" && k != "crypto" && k != "other" {
+        fail bm.core.Error.InvalidInput { detail: "Invalid currency kind '$k' (use fiat, crypto or other)." }
+    }
+    if rate_num < 0i64 || (rate_num > 0i64 && rate_den <= 0i64) {
+        fail bm.core.Error.InvalidInput { detail: "The exchange rate must be positive." }
+    }
+    let base = get_base_currency()?
+    let date = date_or_today(as_of)?
+    let ts = now_ms()
+    write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            let exists = db_scalar<i64>("SELECT count(*) FROM currencies WHERE upper(code) = upper(?)", [sql.text(c)])?
+            if exists > 0i64 { fail bm.core.Error.DuplicateName { kind: "currency", name: c.clone() } }
+            let _ = db_exec(
+                "INSERT INTO currencies(code, exponent, kind, name, symbol) VALUES(?, ?, ?, ?, ?)",
+                [sql.text(c), sql.int(exponent.to_i64()), sql.text(k), sql.text(non_blank(name, c)), sql.text(non_blank(symbol, c))],
+            )?
+            if rate_num > 0i64 {
+                let _ = insert_fx(base.code, c, rate_num, rate_den, date, non_blank(source, "manual"), ts)?
+            }
+            bump_rev()?
+        }
+    }?
+    get_currency(c)?
+}
+
+priv fn insert_fx(base: str, quote: str, num: i64, den: i64, as_of: str, source: str, ts: i64) -> i64 needs { sql.Db } fails { bm.core.Error } {
+    db_scalar<i64>(
+        "INSERT INTO fx_rates(base_currency, quote_currency, rate_num, rate_den, as_of, source, recorded_at) VALUES(?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        [sql.text(base), sql.text(quote), sql.int(num), sql.int(den), sql.text(as_of), sql.text(source), sql.int(ts)],
+    )?
+}
+
+/// Record that 1 `quote_currency` was worth `rate_num / rate_den` base units from `as_of` on.
+pub fn set_fx_rate(
+    quote_currency: str,
+    rate_num: i64,
+    rate_den: i64,
+    as_of: str,
+    source: str,
+) -> bm.core.FxRateInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    if rate_num <= 0i64 || rate_den <= 0i64 {
+        fail bm.core.Error.InvalidInput { detail: "The exchange rate must be positive." }
+    }
+    let base = get_base_currency()?
+    let quote = get_currency(quote_currency)?
+    if base.code == quote.code {
+        fail bm.core.Error.InvalidInput { detail: "${base.code} is the base currency, its rate is always 1." }
+    }
+    let date = date_or_today(as_of)?
+    let src = non_blank(source, "manual")
+    let ts = now_ms()
+    let id = write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            let row_id = insert_fx(base.code, quote.code, rate_num, rate_den, date, src, ts)?
+            bump_rev()?
+            row_id
+        }
+    }?
+    bm.core.FxRateInfo {
+        id,
+        base_currency: base.code,
+        quote_currency: quote.code,
+        rate_num,
+        rate_den,
+        as_of: date,
+        source: src,
+    }
+}
+
+pub fn list_fx_rates() -> Vec<bm.core.FxRateInfo> needs { sql.Db } fails { bm.core.Error } {
+    let rows = db_query_as<FxRow>(
+        "SELECT id, base_currency, quote_currency, rate_num, rate_den, as_of, source FROM fx_rates ORDER BY quote_currency ASC, as_of DESC, id DESC",
+        [],
+    )?
+    let out: Vec<bm.core.FxRateInfo> = []
+    for r in rows { out.push(r.info()) }
+    out
+}
+
+/// The rate in force for each quote currency.
+pub fn list_latest_fx_rates() -> Vec<bm.core.FxRateInfo> needs { sql.Db } fails { bm.core.Error } {
+    let seen: Set<str> = Set.new()
+    let out: Vec<bm.core.FxRateInfo> = []
+    for r in list_fx_rates()? {
+        if !seen.contains(r.quote_currency) {
+            let _ = seen.insert(r.quote_currency.clone())
+            out.push(r.clone())
+        }
+    }
+    out
+}
+
+/// Rate `(num, den)` from `quote_code` to the base currency on `as_of`: the newest rate dated on or
+/// before it, else the earliest one known.
+priv fn resolve_fx_to_base(quote_code: str, as_of: str) -> (i64, i64) needs { sql.Db } fails { bm.core.Error } {
+    let base = get_base_currency()?
+    if base.code == quote_code { return (1i64, 1i64) }
+    let in_force = db_query_opt<FxRow>(
+        "SELECT id, base_currency, quote_currency, rate_num, rate_den, as_of, source FROM fx_rates WHERE base_currency = ? AND quote_currency = ? AND as_of <= ? ORDER BY as_of DESC, id DESC LIMIT 1",
+        [sql.text(base.code), sql.text(quote_code), sql.text(as_of)],
+    )?
+    if in_force is .Some(r) { return (r.rate_num, r.rate_den) }
+    let earliest = db_query_opt<FxRow>(
+        "SELECT id, base_currency, quote_currency, rate_num, rate_den, as_of, source FROM fx_rates WHERE base_currency = ? AND quote_currency = ? ORDER BY as_of ASC, id ASC LIMIT 1",
+        [sql.text(base.code), sql.text(quote_code)],
+    )?
+    match earliest {
+        .Some(r) => (r.rate_num, r.rate_den)
+        .None => fail bm.core.Error.FxRateMissing { from_currency: quote_code.clone(), to_currency: base.code }
+    }
+}
+
+priv fn convert_to_base(amount_minor: i64, quote_code: str, quote_exp: u8, as_of: str) -> i64 needs { sql.Db } fails { bm.core.Error } {
+    let base = get_base_currency()?
+    if base.code == quote_code { return amount_minor }
+    let rate = resolve_fx_to_base(quote_code, as_of)?
+    bm.core.convert_minor(amount_minor, quote_exp, base.exponent, rate.0, rate.1)?
+}
+
+priv fn convert_from_base(base_minor: i64, target_code: str, target_exp: u8, as_of: str) -> i64 needs { sql.Db } fails { bm.core.Error } {
+    let base = get_base_currency()?
+    if base.code == target_code { return base_minor }
+    let rate = resolve_fx_to_base(target_code, as_of)?
+    bm.core.convert_minor(base_minor, base.exponent, target_exp, rate.1, rate.0)?
+}
+
+/// Convert an amount entered in `entry_cur` into `(account_minor, base_minor)` for an account in `acct_cur`.
+pub fn preview_currency_conversion(
+    entry_minor: i64,
+    entry_cur_code: str,
+    acct_cur_code: str,
+    as_of_raw: str,
+) -> (i64, i64) needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let entry_cur = get_currency(entry_cur_code)?
+    let acct_cur = get_currency(acct_cur_code)?
+    let date = date_or_today(as_of_raw)?
+    let base_amt = convert_to_base(entry_minor, entry_cur.code, entry_cur.exponent, date)?
+    if entry_cur.code == acct_cur.code { return (entry_minor, base_amt) }
+    (convert_from_base(base_amt, acct_cur.code, acct_cur.exponent, date)?, base_amt)
+}
+
+// ---- Ledger creation ----
+
+priv fn seed_category(name: str, kind: str, group_name: str, base_code: str, ts: i64) needs { sql.Db } fails { bm.core.Error } {
+    let acct_name = category_account_name(name, kind)
+    let _ = db_exec(
+        "INSERT OR IGNORE INTO accounts(name, account_type, currency, created_at) VALUES(?, ?, ?, ?)",
+        [sql.text(acct_name), sql.text(kind), sql.text(base_code), sql.int(ts)],
+    )?
+    let acct_id = db_scalar<i64>(
+        "SELECT id FROM accounts WHERE name = ? AND account_type = ?",
+        [sql.text(acct_name), sql.text(kind)],
+    )?
+    let _ = db_exec(
+        "INSERT OR IGNORE INTO categories(name, kind, group_name, account_id) VALUES(?, ?, ?, ?)",
+        [sql.text(name), sql.text(kind), sql.text(group_name), sql.int(acct_id)],
+    )?
+}
+
+/// Create the ledger, or bring an existing one up to the current schema. Safe to call every start.
+/// `base_currency` may be blank: a new ledger then uses USD. An existing ledger keeps its base
+/// currency, and naming a different one fails with `BaseCurrencyLocked`.
+pub fn init_ledger(ledger_name: str, base_currency: str) needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let _ = try { sql.migrate(migrations())? } catch { e => fail map_sql_err(e) }
+    let wanted = base_currency.trim()
+    if get_meta("base_currency")? is .Some(current) {
+        if !wanted.is_empty() && bm.core.str_to_lower(wanted) != bm.core.str_to_lower(current) {
+            fail bm.core.Error.BaseCurrencyLocked { base: current, requested: wanted }
+        }
+        return
+    }
+    let ts = now_ms()
+    write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            for c in bm.core.default_currencies() {
+                let _ = db_exec(
+                    "INSERT OR IGNORE INTO currencies(code, exponent, kind, name, symbol) VALUES(?, ?, ?, ?, ?)",
+                    [sql.text(c.code), sql.int(c.exponent.to_i64()), sql.text(c.kind), sql.text(c.name), sql.text(c.symbol)],
+                )?
+            }
+            let base = get_currency(if wanted.is_empty() { "USD" } else { wanted })?.code
+            for kv in [("ledger_name", non_blank(ledger_name, "Personal")), ("base_currency", base.clone()), ("rev", "1")] {
+                let _ = db_exec("INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)", [sql.text(kv.0), sql.text(kv.1)])?
+            }
+            for role in [("Equity:Opening", "opening"), ("Equity:Balance Adjustments", "balance_adjustment"), ("Equity:FX Gain/Loss", "fx_gain_loss")] {
+                let _ = db_exec(
+                    "INSERT OR IGNORE INTO accounts(name, account_type, currency, system_role, created_at) VALUES(?, 'equity', ?, ?, ?)",
+                    [sql.text(role.0), sql.text(base), sql.text(role.1), sql.int(ts)],
+                )?
+            }
+            for cat in [
+                ("Groceries", "Food"), ("Dining", "Food"), ("Coffee", "Food"),
+                ("Housing", "Living"), ("Utilities", "Living"), ("Transport", "Transport"),
+                ("Shopping", "Lifestyle"), ("Health", "Living"), ("Entertainment", "Lifestyle"),
+                ("Subscriptions", "Living"), ("Travel", "Lifestyle"), ("Uncategorized", "Other"),
+            ] {
+                seed_category(cat.0, "expense", cat.1, base, ts)?
+            }
+            for cat in [("Salary", "Work"), ("Freelance", "Work"), ("Interest", "Finance"), ("Other Income", "Other")] {
+                seed_category(cat.0, "income", cat.1, base, ts)?
+            }
+            if base == "USD" {
+                // Dated at the epoch so any rate the user sets takes precedence.
+                for r in [
+                    ("USDT", 1i64, 1i64), ("EUR", 108i64, 100i64), ("RSD", 1i64, 109i64),
+                    ("GBP", 127i64, 100i64), ("CHF", 113i64, 100i64), ("BTC", 95000i64, 1i64),
+                ] {
+                    let _ = insert_fx(base, r.0, r.1, r.2, "1970-01-01", "seed", ts)?
+                }
+            }
+        }
+    }?
+}
+
+priv fn system_account_id(role: str) -> i64 needs { sql.Db } fails { bm.core.Error } {
+    match db_scalar_opt<i64>("SELECT id FROM accounts WHERE system_role = ?", [sql.text(role)])? {
+        .Some(id) => id
+        .None => fail bm.core.Error.Storage { detail: "missing system account: $role" }
+    }
+}

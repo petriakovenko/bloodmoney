@@ -1,0 +1,279 @@
+namespace bm.cli
+
+// ---- The command line: what each command accepts, and parsing against it ----
+
+/// Every command as shown in help. The usage line is also the rule arguments are checked against:
+/// lowercase words name the command, CAPITALS are arguments, `--x V` is an option, brackets make it
+/// optional, and `[--x]` is a switch.
+priv fn commands() -> Vec<(str, str, str)> {
+    [
+        ("SETUP", "init [--currency CODE] [--name NAME]", "Create the ledger (base currency USD unless given)"),
+        ("SETUP", "status", "Show where the ledger is and what it holds"),
+        ("SETUP", "skill", "Print the Agent Skill"),
+        ("ACCOUNTS", "accounts list [--query TEXT] [--include-archived]", "List accounts and balances"),
+        ("ACCOUNTS", "accounts add NAME [--type asset|liability] [--currency CODE] [--opening AMOUNT] [--date DATE] [--institution NAME] [--last4 DIGITS]", "Add an account"),
+        ("ACCOUNTS", "accounts archive ACCOUNT [--dry-run] [--yes]", "Hide an account, keeping its history"),
+        ("ACCOUNTS", "accounts restore ACCOUNT", "Bring an archived account back"),
+        ("BALANCES", "balances [--as-of DATE] [--include-archived]", "Balances and net worth"),
+        ("BALANCES", "balance set --account ACCOUNT --to AMOUNT [--date DATE] [--note TEXT] [--dry-run] [--yes]", "Correct a balance with a labeled adjustment"),
+        ("BALANCES", "balance reconcile --account ACCOUNT --to AMOUNT [--date DATE] [--note TEXT]", "Check a balance against a statement"),
+        ("TRANSACTIONS", "spend --account ACCOUNT --amount AMOUNT [--category CATEGORY] [--currency CODE] [--payee NAME] [--date DATE] [--note TEXT] [--idempotency-key KEY]", "Record money spent"),
+        ("TRANSACTIONS", "income --account ACCOUNT --amount AMOUNT [--category CATEGORY] [--currency CODE] [--payee NAME] [--date DATE] [--note TEXT] [--idempotency-key KEY]", "Record money received"),
+        ("TRANSACTIONS", "transfer --from ACCOUNT --to ACCOUNT --amount AMOUNT [--to-amount AMOUNT] [--payee NAME] [--date DATE] [--note TEXT] [--idempotency-key KEY]", "Move money between accounts"),
+        ("TRANSACTIONS", "tx list [--account ACCOUNT] [--kind KIND] [--search TEXT] [--from DATE] [--to DATE] [--limit N] [--include-voided]", "List transactions, newest first"),
+        ("TRANSACTIONS", "tx search TEXT [--account ACCOUNT] [--kind KIND] [--from DATE] [--to DATE] [--limit N] [--include-voided]", "Find transactions by payee, note, category or account"),
+        ("TRANSACTIONS", "tx show ID", "Show one transaction"),
+        ("TRANSACTIONS", "tx void ID [--note REASON] [--dry-run] [--yes]", "Cancel a transaction with an opposite entry"),
+        ("CATEGORIES", "categories list [--kind expense|income] [--query TEXT] [--include-archived]", "List categories"),
+        ("CATEGORIES", "categories add NAME [--kind expense|income] [--group NAME]", "Add a category"),
+        ("REPORTS", "report cashflow [--from DATE] [--to DATE]", "Income, expenses and net (this month unless given)"),
+        ("REPORTS", "report category [--kind expense|income] [--from DATE] [--to DATE]", "Totals by category"),
+        ("REPORTS", "report networth [--as-of DATE]", "Net worth, archived accounts included"),
+        ("REPORTS", "report monthly-avg", "Average month over the last year"),
+        ("CURRENCIES", "currencies list", "List currencies"),
+        ("CURRENCIES", "currencies add CODE [--name NAME] [--symbol SYMBOL] [--exponent N] [--kind fiat|crypto|other]", "Add a currency"),
+        ("CURRENCIES", "fx list", "Exchange rates in force"),
+        ("CURRENCIES", "fx set CODE RATE [--as-of DATE]", "Set a rate: 1 CODE = RATE in the base currency (1.08 or 1/109)"),
+    ]
+}
+
+/// Options that never take a value, known before the command is.
+priv fn switch_names() -> Vec<str> {
+    ["json", "yes", "dry-run", "include-archived", "include-voided", "help", "version"]
+}
+
+/// What one usage line allows.
+priv struct Spec {
+    pub path: str
+    pub usage: str
+    pub args: Vec<str>
+    pub required: Vec<str>
+    pub optional: Vec<str>
+    pub switches: Vec<str>
+}
+
+/// A checked command line.
+pub struct Args {
+    pub path: str
+    pub json: bool
+    pub db: str
+    pub pos: Vec<str>
+    pub values: Map<str, str>
+    pub on: Set<str>
+}
+
+priv enum Parsed {
+    Run { args: Args }
+    Help { text: str }
+    Version
+    Bad { command: str, message: str }
+}
+
+pub fn Args.get(a: Args, name: str) -> str { a.values.lookup(name) ?? "" }
+
+pub fn Args.get_or(a: Args, name: str, fallback: str) -> str {
+    match a.values.lookup(name) {
+        .Some(v) if !v.trim().is_empty() => v
+        _ => fallback.clone()
+    }
+}
+
+pub fn Args.has(a: Args, switch_name: str) -> bool { a.on.contains(switch_name) }
+
+priv fn Spec.parse(usage: str) -> Spec {
+    let words = usage.split(" ")
+    let path = ""
+    let args: Vec<str> = []
+    let required: Vec<str> = []
+    let optional: Vec<str> = []
+    let switches: Vec<str> = []
+    let i: u64 = 0u64
+    while i < words.len() {
+        let w = words[i]
+        if w.starts_with("[--") && w.ends_with("]") {
+            switches.push(w[3u64..(w.len() - 1u64)].clone())
+        } else if w.starts_with("[--") {
+            optional.push(w[3u64..w.len()].clone())
+            i += 1u64
+        } else if w.starts_with("--") {
+            required.push(w[2u64..w.len()].clone())
+            i += 1u64
+        } else if w.byte(0u64) >= 65u8 && w.byte(0u64) <= 90u8 {
+            args.push(w.clone())
+        } else {
+            if !path.is_empty() { path.push(" ") }
+            path.push(w)
+        }
+        i += 1u64
+    }
+    Spec { path, usage: usage.clone(), args, required, optional, switches }
+}
+
+priv fn Spec.accepts(s: Spec, name: str) -> bool {
+    s.required.contains(name) || s.optional.contains(name)
+}
+
+/// The spec whose command words are exactly `path`.
+priv fn find_spec(path: str) -> Option<Spec> {
+    for c in commands() {
+        let s = Spec.parse(c.1)
+        if s.path == path { return .Some(s) }
+    }
+    .None
+}
+
+/// Maps the leading words to a command path and how many of them it used. A bare group name means
+/// its most useful command, and `tx add spend` is `spend`.
+priv fn command_path(words: Vec<str>) -> (str, u64) {
+    let first = words[0].clone()
+    let second = if words.len() > 1u64 { words[1].clone() } else { "" }
+    if first == "tx" && second == "add" && words.len() > 2u64 { return (words[2].clone(), 3u64) }
+    if first == "report" && second == "avg" { return ("report monthly-avg", 2u64) }
+    if first == "report" && second.is_empty() { return ("report cashflow", 1u64) }
+    if second.is_empty() && find_spec("$first list").is_some() { return ("$first list", 1u64) }
+    if find_spec(first).is_some() { return (first, 1u64) }
+    if second.is_empty() { return (first, 1u64) }
+    ("$first $second", 2u64)
+}
+
+/// The candidate closest to a mistyped word, when one is close enough to suggest.
+priv fn closest(word: str, candidates: Vec<str>) -> Option<str> {
+    let best: Option<str> = .None
+    let best_d: u64 = 3u64
+    for c in candidates {
+        let d = std.text.damerau_levenshtein(word, c, 2u64) ?? 9u64
+        if d < best_d {
+            best_d = d
+            best = .Some(c.clone())
+        }
+    }
+    best
+}
+
+priv fn unknown_command(path: str, first: str) -> str {
+    let all: Vec<str> = []
+    let siblings = ""
+    for c in commands() {
+        let p = Spec.parse(c.1).path
+        if p.starts_with("$first ") {
+            if !siblings.is_empty() { siblings.push(", ") }
+            siblings.push(p)
+        }
+        all.push(p.split(" ")[0u64].clone())
+        all.push(p)
+    }
+    if !siblings.is_empty() { return "Unknown command '$path'. Try: $siblings." }
+    match closest(path, all) {
+        .Some(c) => "Unknown command '$path'. Did you mean '$c'?"
+        .None => "Unknown command '$path'. Run `bloodmoney --help` for the list."
+    }
+}
+
+priv fn parse_args(raw: Vec<str>) -> Parsed {
+    let words: Vec<str> = []
+    let given: Vec<(str, str)> = []
+    let on: Set<str> = Set.new()
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let a = if raw[i] == "-y" { "--yes" } else if raw[i] == "-h" { "--help" } else if raw[i] == "-V" { "--version" } else { raw[i].clone() }
+        i += 1u64
+        if !a.starts_with("--") {
+            words.push(a)
+            continue
+        }
+        let eq = a.find("=") ?? a.len()
+        let name = a[2u64..eq].clone()
+        if switch_names().contains(name) {
+            if eq < a.len() { return .Bad { command: "", message: "--$name doesn't take a value." } }
+            let _ = on.insert(name)
+        } else if eq < a.len() {
+            given.push((name, a[(eq + 1u64)..a.len()].clone()))
+        } else if i < raw.len() && !raw[i].starts_with("--") {
+            given.push((name, raw[i].clone()))
+            i += 1u64
+        } else {
+            return .Bad { command: "", message: "--$name needs a value." }
+        }
+    }
+    if on.contains("version") || (words.len() == 1u64 && words[0] == "version") { return .Version }
+    if words.is_empty() || words[0] == "help" {
+        if words.len() <= 1u64 { return .Help { text: usage_text() } }
+        let _ = on.insert("help")
+        let rest: Vec<str> = []
+        for k in 1u64..words.len() { rest.push(words[k].clone()) }
+        words = rest
+    }
+
+    let found = command_path(words)
+    let spec = match find_spec(found.0) {
+        .Some(s) => s
+        .None => {
+            if on.contains("help") { return .Help { text: usage_text() } }
+            return .Bad { command: found.0, message: unknown_command(found.0, words[0]) }
+        }
+    }
+    if on.contains("help") { return .Help { text: "Usage: bloodmoney ${spec.usage}\n" } }
+
+    let values: Map<str, str> = Map.new()
+    let db = ""
+    for g in given {
+        if g.0 == "db" {
+            if g.1.trim().is_empty() { return .Bad { command: spec.path, message: "--db needs a path." } }
+            db = g.1.trim()
+        } else if !spec.accepts(g.0) {
+            let known: Vec<str> = []
+            for n in spec.required { known.push(n.clone()) }
+            for n in spec.optional { known.push(n.clone()) }
+            let hint = match closest(g.0, known) {
+                .Some(c) => "Did you mean --$c?"
+                .None => "Usage: bloodmoney ${spec.usage}"
+            }
+            return .Bad { command: spec.path, message: "`${spec.path}` has no option --${g.0}. $hint" }
+        } else if values.lookup(g.0).is_some() {
+            return .Bad { command: spec.path, message: "--${g.0} is given twice." }
+        } else {
+            values.insert(g.0.clone(), g.1.clone())
+        }
+    }
+    for s in switch_names() {
+        if on.contains(s) && s != "json" && !spec.switches.contains(s) {
+            return .Bad { command: spec.path, message: "`${spec.path}` has no option --$s." }
+        }
+    }
+    let pos: Vec<str> = []
+    for k in found.1..words.len() { pos.push(words[k].clone()) }
+    if pos.len() > spec.args.len() {
+        return .Bad { command: spec.path, message: "Unexpected argument '${pos[spec.args.len()]}'. Quote names that contain spaces." }
+    }
+    if pos.len() < spec.args.len() {
+        return .Bad { command: spec.path, message: "Missing ${spec.args[pos.len()]}. Usage: bloodmoney ${spec.usage}" }
+    }
+    for n in spec.required {
+        if (values.lookup(n) ?? "").trim().is_empty() {
+            return .Bad { command: spec.path, message: "Missing --$n. Usage: bloodmoney ${spec.usage}" }
+        }
+    }
+    .Run { args: Args { path: spec.path, json: on.contains("json"), db, pos, values, on } }
+}
+
+priv fn usage_text() -> str {
+    let out = "bloodmoney ${bm.core.version()} - local-first personal accounting\n\nUsage: bloodmoney [--db PATH] [--json] COMMAND\n"
+    let section = ""
+    for c in commands() {
+        if c.0 != section {
+            section = c.0.clone()
+            out.push("\n$section\n")
+        }
+        let s = Spec.parse(c.1)
+        let head = s.path
+        for a in s.args {
+            head.push(" ")
+            head.push(a)
+        }
+        out.push("  ${bm.present.pad_right(head, 28u64)}${c.2}\n")
+    }
+    out.push("\nRun `bloodmoney COMMAND --help` for a command's options.\n")
+    out.push("Accounts and categories are given by name, part of a name, or id:N.\n")
+    out.push("\nEXIT CODES\n  0 ok, 1 refused, 2 invalid usage, 3 no ledger, 4 needs --yes, 5 ambiguous name\n")
+    out
+}

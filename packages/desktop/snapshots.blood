@@ -1,0 +1,133 @@
+/// `BloodMoneyApp --e2e-screenshots DIR`: drives the real window off screen and saves each state
+/// as a PNG. Nothing is written to the ledger.
+namespace bm.desktop
+
+/// One off-screen window of a given size.
+priv struct Camera {
+    dir: str
+    w: f32
+    h: f32
+}
+
+priv fn turn(mut r: ui.app.Runner<Win, Msg>, mut st: State, cam: Camera) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.desktop.Host } {
+    r.invalidate_all()
+    let _ = r.next(
+        mut st,
+        |_s, mut sh| shell_spec(mut sh, cam.w, cam.h),
+        draw,
+        |mut s, move msg, mut cmds| handle_update(mut s, move msg, mut cmds),
+    )
+}
+
+/// Deliver `msg` as the window would, including the focus it asks for.
+priv fn act(mut r: ui.app.Runner<Win, Msg>, mut st: State, cam: Camera, move msg: Msg) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.desktop.Host } {
+    let _ = r.send(mut st, .Main, move msg, |mut s, move m, mut cmds| handle_update(mut s, move m, mut cmds))
+    turn(mut r, mut st, cam)
+}
+
+priv fn snap(mut r: ui.app.Runner<Win, Msg>, mut st: State, cam: Camera, name: str) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.desktop.Host } {
+    // Let highlights and springs come to rest first.
+    for _i in 0u64..24u64 {
+        turn(mut r, mut st, cam)
+        std.sys.Clock.sleep(std.time.millis(16i64))
+    }
+    let path = std.path.join(cam.dir, "$name.png")
+    let saved = false
+    let _ = r.with_window(.Main, |mut w| { saved = w.screenshot(path) })
+    if !saved { std.sys.Stdio.eprintln("Could not save $path") }
+}
+
+priv fn account_id_named(s: State, name: str) -> i64 {
+    for a in s.data.accounts {
+        if a.name == name { return a.id }
+    }
+    0i64
+}
+
+priv fn snap_all(mut r: ui.app.Runner<Win, Msg>, mut st: State, cam: Camera) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.desktop.Host } {
+    turn(mut r, mut st, cam)
+    snap(mut r, mut st, cam, "01-overview")
+    act(mut r, mut st, cam, Msg.ChartHover { ix: .Some(10u64) })
+    snap(mut r, mut st, cam, "02-overview-hover")
+    act(mut r, mut st, cam, Msg.SetChartMode { ix: 1u64 })
+    act(mut r, mut st, cam, Msg.ChartHover { ix: .Some(24u64) })
+    snap(mut r, mut st, cam, "03-overview-cashflow")
+
+    act(mut r, mut st, cam, Msg.Go { screen: .Ledger })
+    act(mut r, mut st, cam, Msg.FilterDatePreset { ix: 1u64 })
+    if st.rows.get_cloned(1u64) is .Some(row) { act(mut r, mut st, cam, Msg.VoidAsk { tx_id: row.id }) }
+    snap(mut r, mut st, cam, "04-ledger-void")
+    act(mut r, mut st, cam, Msg.FilterDatePreset { ix: 4u64 })
+    act(mut r, mut st, cam, Msg.FilterAccount { account_id: account_or_first(st, 0i64).map { move a => a.id } ?? 0i64 })
+    snap(mut r, mut st, cam, "05-ledger-custom")
+    act(mut r, mut st, cam, Msg.ClearFilters)
+
+    act(mut r, mut st, cam, Msg.Go { screen: .Balances })
+    snap(mut r, mut st, cam, "06-balances")
+    act(mut r, mut st, cam, Msg.TogglePick { pick: .BalanceAccount })
+    snap(mut r, mut st, cam, "07-balances-menu")
+
+    act(mut r, mut st, cam, Msg.Go { screen: .Currencies })
+    act(mut r, mut st, cam, Msg.FxEditStart { code: "RSD" })
+    snap(mut r, mut st, cam, "08-currencies")
+    act(mut r, mut st, cam, Msg.Go { screen: .Agent })
+    snap(mut r, mut st, cam, "09-agent")
+    act(mut r, mut st, cam, Msg.Go { screen: .Overview })
+
+    let checking = account_id_named(st, "Chase Checking")
+    let euro = account_id_named(st, "Revolut EUR")
+    act(mut r, mut st, cam, Msg.QuickOpen)
+    act(mut r, mut st, cam, Msg.PickId { pick: .QuickAccount, id: checking })
+    act(mut r, mut st, cam, Msg.PickCode { pick: .QuickCurrency, code: "RSD" })
+    st.quick_amount.set("2180")
+    refresh_quick_hint(mut st)
+    snap(mut r, mut st, cam, "10-quick-entry")
+    act(mut r, mut st, cam, Msg.TogglePick { pick: .QuickCategory })
+    snap(mut r, mut st, cam, "11-quick-category-menu")
+    act(mut r, mut st, cam, Msg.ClosePick)
+    act(mut r, mut st, cam, Msg.TogglePick { pick: .QuickCurrency })
+    snap(mut r, mut st, cam, "12-quick-currency-menu")
+    act(mut r, mut st, cam, Msg.ClosePick)
+    act(mut r, mut st, cam, Msg.QuickSetKind { ix: 2u64 })
+    act(mut r, mut st, cam, Msg.PickId { pick: .QuickToAccount, id: euro })
+    snap(mut r, mut st, cam, "13-quick-transfer")
+    act(mut r, mut st, cam, Msg.TogglePick { pick: .QuickToAccount })
+    snap(mut r, mut st, cam, "14-quick-transfer-menu")
+    act(mut r, mut st, cam, Msg.QuickOpenBalance { account_id: checking })
+    snap(mut r, mut st, cam, "15-quick-balance")
+
+    act(mut r, mut st, cam, Msg.AccountOpen)
+    snap(mut r, mut st, cam, "16-add-account")
+    act(mut r, mut st, cam, Msg.TogglePick { pick: .AccountCurrency })
+    snap(mut r, mut st, cam, "17-add-account-menu")
+    act(mut r, mut st, cam, Msg.CurrencyOpen)
+    act(mut r, mut st, cam, Msg.CurrencySubmit)
+    snap(mut r, mut st, cam, "18-add-currency")
+    act(mut r, mut st, cam, Msg.CloseModal)
+    show_toast_now(mut st, "Spent $$20.00 from Chase Checking")
+    snap(mut r, mut st, cam, "19-toast")
+}
+
+priv fn show_toast_now(mut s: State, text: str) {
+    s.toast = .Some(Toast { text: text.clone(), ok: true, seq: 0u64 })
+}
+
+priv fn run_e2e_screenshots(dir: str, mut state: State) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, ui.WindowHost, ui.desktop.Host } {
+    for cam in [Camera { dir: std.path.join(dir, "normal"), w: 1120.0, h: 740.0 }, Camera { dir: std.path.join(dir, "small"), w: 900.0, h: 600.0 }] {
+        try { std.sys.Fs.make_dir_all(cam.dir)? } catch {
+            e => {
+                std.sys.Stdio.eprintln("Could not create ${cam.dir}: $e")
+                return 1u8
+            }
+        }
+        let r = ui.app.Runner.open_headless<Win, Msg>(.Retina2x)
+        defer r.close()
+        r.set_idle_wait_ms(1u64)
+        state.toast = .None
+        state.screen = .Overview
+        state.chart_mode = .NetWorth
+        state.chart_hover_ix = .None
+        snap_all(mut r, mut state, cam)
+    }
+    0u8
+}

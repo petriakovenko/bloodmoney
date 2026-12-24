@@ -1,0 +1,334 @@
+namespace bm.desktop
+
+/// Noon UTC on 2026-12-24, in Belgrade.
+priv layer Dec24: std.sys.Clock {
+    fn now() -> u64 { 0u64 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1798113600000000000i64 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 3600i64 }
+    fn sleep(_d: std.time.Duration) { () }
+}
+
+/// A fixed day, an empty ledger in memory and nothing of the real machine.
+priv layer TestHost = { Dec24, std.sys.MemFs, std.sys.Env.Empty, std.sys.SystemProcess, sql.sqlite.Memory, ui.desktop.Host.Memory }
+
+/// Checking $4,942.50, Revolut €1,000.00 at 1.08 and Cash 10,900.00 RSD at 1/109: $6,122.50.
+priv fn seeded() -> State needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { bm.core.Error } {
+    bm.store.init_ledger("Desktop Test", "USD")?
+    let _ = bm.store.add_account("Checking", "asset", "USD", "Chase", "1234", 500000i64, "2026-12-01", "test")?
+    let _ = bm.store.add_account("Revolut EUR", "asset", "EUR", "Revolut", "", 100000i64, "2026-12-01", "test")?
+    let _ = bm.store.add_account("Cash RSD", "asset", "RSD", "", "", 1090000i64, "2026-12-01", "test")?
+    let _ = bm.store.record_spend("Checking", "Groceries", 4250i64, "2026-12-20", "Trader Joe's", "", "test", "")?
+    let _ = bm.store.record_spend("Checking", "Dining", 1500i64, "2026-10-15", "Old Cafe", "", "test", "")?
+    load_state(":memory:")?
+}
+
+priv fn send(mut s: State, move msg: Msg) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    let cmds = ui.Cmds.new<Msg>()
+    handle_update(mut s, move msg, mut cmds)
+}
+
+priv fn draw_main(s: State, mut v: ui.View<Msg>) { draw(.Main, s, mut v) }
+
+priv fn on_msg(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    handle_update(mut s, move msg, mut cmds)
+    cmds
+}
+
+priv fn open_scene(s: State, w: f32, h: f32) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(512u64, w, h)
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, draw_main)
+    scene
+}
+
+priv fn settle(mut w: ui.Scene<Msg>, s: State) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_main)
+}
+
+priv fn press(mut w: ui.Scene<Msg>, mut s: State, key: ui.KeyIn, mods: ui.Mods) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    w.input_with(mut s, .Key { key, mods }, draw_main, on_msg)
+    settle(mut w, s)
+}
+
+priv fn click(mut w: ui.Scene<Msg>, mut s: State, x: f32, y: f32) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    w.input_with(mut s, .Move { x, y }, draw_main, on_msg)
+    w.input_with(mut s, .Down { x, y }, draw_main, on_msg)
+    w.input_with(mut s, .Up { x, y }, draw_main, on_msg)
+    settle(mut w, s)
+}
+
+priv fn account_named(s: State, name: str) -> bm.core.AccountInfo {
+    for a in s.data.accounts {
+        if a.name == name { return a.clone() }
+    }
+    assert false
+    s.data.accounts[0u64].clone()
+}
+
+priv const CMD: ui.Mods = ui.Mods { cmd: true }
+priv const PLAIN: ui.Mods = ui.Mods {}
+
+test "date filter, FX edits and a purchase in another currency keep the totals right" {
+    provide { TestHost } {
+        let s = seeded()?
+        assert s.data.accounts.len() == 3u64
+        assert s.data.overview.net_worth_text == "$6,122.50"
+
+        assert s.rows.len() == 5u64
+        send(mut s, Msg.FilterDatePreset { ix: 4u64 })
+        assert s.filter_from.value == "2026-12-01" && s.filter_to.value == "2026-12-24"
+        assert s.rows.len() == 4u64
+        send(mut s, Msg.ClearFilters)
+        assert s.rows.len() == 5u64
+
+        send(mut s, Msg.FxEditStart { code: "EUR" })
+        assert s.fx_rate.value == "1.08"
+        s.fx_rate.set("1.20")
+        send(mut s, Msg.FxEditSave)
+        assert s.data.overview.net_worth_text == "$6,242.50"
+
+        // RSD is shown and edited as 1 USD = N RSD.
+        send(mut s, Msg.FxEditStart { code: "RSD" })
+        assert s.fx_inverted
+        s.fx_rate.set("100")
+        send(mut s, Msg.FxEditSave)
+        assert s.data.overview.net_worth_text == "$6,251.50"
+
+        send(mut s, Msg.QuickOpen)
+        send(mut s, Msg.PickId { pick: .QuickAccount, id: account_named(s, "Checking").id })
+        send(mut s, Msg.PickCode { pick: .QuickCurrency, code: "RSD" })
+        s.quick_amount.set("2000.00")
+        refresh_quick_hint(mut s)
+        assert s.quick_hint is .Some(h) && h.ok && h.text.contains("$20.00")
+
+        send(mut s, Msg.TogglePick { pick: .QuickCategory })
+        s.quick_new_cat.set("Gym & Sport")
+        send(mut s, Msg.QuickAddCategory)
+        assert s.pick == .None
+        assert quick_category(s) is .Some(c) && c.name == "Gym & Sport"
+
+        send(mut s, Msg.QuickSubmit)
+        assert s.modal == .None && s.modal_error.is_empty()
+        assert s.data.overview.net_worth_text == "$6,231.50"
+        assert s.toast is .Some(t) && t.ok && t.text.contains("$20.00")
+        assert bm.store.verify_ledger_balanced()? == 0i64
+    }
+}
+
+test "saving an unchanged rate writes nothing" {
+    provide { TestHost } {
+        let s = seeded()?
+        let rev = bm.store.get_rev()?
+        send(mut s, Msg.FxEditStart { code: "RSD" })
+        send(mut s, Msg.FxEditSave)
+        assert s.fx_code.is_empty() && s.fx_error.is_empty()
+        assert bm.store.get_rev()? == rev
+    }
+}
+
+test "a transfer can record the amount that really arrived" {
+    provide { TestHost } {
+        let s = seeded()?
+        send(mut s, Msg.QuickOpen)
+        send(mut s, Msg.QuickSetKind { ix: 2u64 })
+        send(mut s, Msg.PickId { pick: .QuickAccount, id: account_named(s, "Checking").id })
+        send(mut s, Msg.PickId { pick: .QuickToAccount, id: account_named(s, "Revolut EUR").id })
+        s.quick_amount.set("108")
+        s.quick_received.set("97.50")
+        send(mut s, Msg.QuickSubmit)
+        assert s.modal_error.is_empty()
+        assert account_named(s, "Checking").balance_minor == 483450i64
+        assert account_named(s, "Revolut EUR").balance_minor == 109750i64
+
+        // Choosing the source as the destination swaps the two.
+        send(mut s, Msg.QuickOpen)
+        send(mut s, Msg.QuickSetKind { ix: 2u64 })
+        send(mut s, Msg.PickId { pick: .QuickToAccount, id: account_named(s, "Checking").id })
+        assert quick_account(s) is .Some(from) && from.name == "Revolut EUR"
+        assert quick_to_account(s) is .Some(to) && to.name == "Checking"
+    }
+}
+
+test "a chosen account stays chosen when an agent adds others" {
+    provide { TestHost } {
+        let s = seeded()?
+        send(mut s, Msg.QuickOpen)
+        send(mut s, Msg.PickId { pick: .QuickAccount, id: account_named(s, "Checking").id })
+        s.quick_amount.set("12")
+        // Sorts before every other account.
+        let _ = bm.store.add_account("AAA", "asset", "USD", "", "", 0i64, "2026-12-24", "agent")?
+        send(mut s, Msg.SyncTick)
+        assert s.data.accounts.len() == 4u64
+        assert s.modal == .Quick && s.quick_amount.value == "12"
+        assert quick_account(s) is .Some(a) && a.name == "Checking"
+    }
+}
+
+test "a mistake keeps the sheet open and says why" {
+    provide { TestHost } {
+        let s = seeded()?
+        let rev = bm.store.get_rev()?
+        send(mut s, Msg.QuickOpen)
+        send(mut s, Msg.QuickSubmit)
+        assert s.modal == .Quick && !s.modal_error.is_empty()
+        send(mut s, Msg.CurrencyOpen)
+        assert s.modal_error.is_empty()
+        send(mut s, Msg.CurrencySubmit)
+        assert s.modal == .Currency && !s.modal_error.is_empty()
+        assert bm.store.get_rev()? == rev
+    }
+}
+
+test "shortcuts work with real key presses" {
+    provide { TestHost } {
+        let s = seeded()?
+        let w = open_scene(s, 1120.0, 740.0)
+        defer w.close()
+
+        press(mut w, mut s, .Char { ch: '2' }, CMD)
+        assert s.screen == .Ledger
+        press(mut w, mut s, .Char { ch: '5' }, CMD)
+        assert s.screen == .Agent
+        press(mut w, mut s, .Char { ch: '1' }, CMD)
+        assert s.screen == .Overview
+
+        // Cmd-N opens the sheet with the amount ready to type.
+        press(mut w, mut s, .Char { ch: 'n' }, CMD)
+        assert s.modal == .Quick
+        assert w.focused() == sheet_field("r1", "amount")
+        w.input_with(mut s, .Commit { text: "25" }, draw_main, on_msg)
+        settle(mut w, s)
+        assert s.quick_amount.value == "25"
+
+        // Esc closes an open menu first, then the sheet.
+        send(mut s, Msg.TogglePick { pick: .QuickCategory })
+        w.invalidate()
+        settle(mut w, s)
+        press(mut w, mut s, .Escape, PLAIN)
+        assert s.pick == .None && s.modal == .Quick
+        press(mut w, mut s, .Escape, PLAIN)
+        assert s.modal == .None
+
+        // Cmd-Return saves from inside a field, and so does Return.
+        for mods in [CMD, PLAIN] {
+            let before = s.rows.len()
+            press(mut w, mut s, .Char { ch: 'n' }, CMD)
+            w.input_with(mut s, .Commit { text: "3" }, draw_main, on_msg)
+            settle(mut w, s)
+            press(mut w, mut s, .Enter, mods)
+            assert s.modal == .None && s.modal_error.is_empty()
+            assert s.rows.len() == before + 1u64
+        }
+    }
+}
+
+test "a click outside a menu closes the menu and nothing else" {
+    provide { TestHost } {
+        let s = seeded()?
+        let w = open_scene(s, 1120.0, 740.0)
+        defer w.close()
+        press(mut w, mut s, .Char { ch: 'n' }, CMD)
+
+        let .Some(field) = w.rect_of(sheet_field("r2", "category")) else { assert false; return }
+        click(mut w, mut s, field.x + 20.0, field.y + 10.0)
+        assert s.pick == .QuickCategory
+        // Over "Cancel" and the page behind: only the menu goes.
+        click(mut w, mut s, 30.0, 700.0)
+        assert s.pick == .None && s.modal == .Quick
+
+        press(mut w, mut s, .Escape, PLAIN)
+        press(mut w, mut s, .Char { ch: '3' }, CMD)
+        let form = ui.key("root").child("shell").child("scroll").child("page").child("set").child("form")
+        let .Some(before) = w.rect_of(form) else { assert false; return }
+        send(mut s, Msg.TogglePick { pick: .BalanceAccount })
+        w.invalidate()
+        settle(mut w, s)
+        // The open menu floats: the form under it keeps its size.
+        assert w.rect_of(form) is .Some(after) && after.h == before.h
+        click(mut w, mut s, 30.0, 700.0)
+        assert s.pick == .None && s.screen == .Balances
+    }
+}
+
+test "sheet menus open right under their field" {
+    provide { TestHost } {
+        let s = seeded()?
+        let menu = ui.key("root").child("modal").child("menu_place").child("anchor").child("at").child("menu")
+        let r1 = sheet_field("r1", "currency")
+        let account = sheet_field("r2", "account")
+        let category = sheet_field("r2", "category")
+        // Kind, menu, its field, and whether an entry currency adds the hint line above it.
+        let cases: Vec<(u64, Pick, ui.Id, str)> = [
+            (0u64, .QuickCurrency, r1, ""),
+            (0u64, .QuickAccount, account, ""),
+            (0u64, .QuickCategory, category, ""),
+            (0u64, .QuickCategory, category, "EUR"),
+            (2u64, .QuickToAccount, sheet_field("r2", "to"), ""),
+            (3u64, .QuickAccount, account, ""),
+        ]
+        let sizes: Vec<(f32, f32)> = [(1120.0, 740.0), (900.0, 600.0)]
+        for size in sizes {
+            for c in cases {
+                send(mut s, Msg.QuickOpen)
+                send(mut s, Msg.PickId { pick: .QuickAccount, id: account_named(s, "Checking").id })
+                send(mut s, Msg.QuickSetKind { ix: c.0 })
+                if !c.3.is_empty() { send(mut s, Msg.PickCode { pick: .QuickCurrency, code: c.3.clone() }) }
+                send(mut s, Msg.TogglePick { pick: c.1 })
+                let w = open_scene(s, size.0, size.1)
+                let .Some(f) = w.rect_of(c.2) else { assert false; return }
+                let .Some(m) = w.rect_of(menu) else { assert false; return }
+                assert std.f32.abs((m.y - (f.y + f.h)) - MENU_GAP) < 1.0
+                assert std.f32.abs((m.x + m.w) - (f.x + f.w)) < 1.0 || std.f32.abs(m.x - f.x) < 1.0
+                assert m.y + m.h <= size.1
+                w.close()
+            }
+            send(mut s, Msg.AccountOpen)
+            send(mut s, Msg.TogglePick { pick: .AccountCurrency })
+            let w = open_scene(s, size.0, size.1)
+            let .Some(f) = w.rect_of(sheet_field("currency", "")) else { assert false; return }
+            let .Some(m) = w.rect_of(menu) else { assert false; return }
+            assert std.f32.abs((m.y - (f.y + f.h)) - MENU_GAP) < 1.0
+            assert std.f32.abs(m.x - f.x) < 1.0 && std.f32.abs(m.w - f.w) < 1.0
+            w.close()
+        }
+    }
+}
+
+test "every screen and sheet draws, also on an empty ledger" {
+    provide { TestHost } {
+        bm.store.init_ledger("Empty", "USD")?
+        let s = load_state(":memory:")?
+        assert s.data.accounts.is_empty()
+        for screen in [Screen.Overview, Screen.Ledger, Screen.Balances, Screen.Currencies, Screen.Agent] {
+            send(mut s, Msg.Go { screen })
+            let w = open_scene(s, 900.0, 600.0)
+            assert w.node_count() > 15u64
+            w.close()
+        }
+        // Without an account there is nothing to save, only a way to add one.
+        send(mut s, Msg.QuickOpen)
+        send(mut s, Msg.QuickSubmit)
+        assert s.modal == .Quick
+        send(mut s, Msg.AccountOpen)
+        s.account_name.set("Wallet")
+        s.account_opening.set("50")
+        send(mut s, Msg.AccountSubmit)
+        assert s.modal == .None && s.data.overview.net_worth_text == "$50.00"
+    }
+}
+
+test "voiding asks first and then leaves the totals as if it never happened" {
+    provide { TestHost } {
+        let s = seeded()?
+        let id = s.rows[0u64].id
+        assert s.rows[0u64].payee == "Trader Joe's"
+        send(mut s, Msg.VoidAsk { tx_id: id })
+        assert s.pending_void == id && s.data.overview.net_worth_text == "$6,122.50"
+        send(mut s, Msg.VoidConfirm { tx_id: id })
+        assert s.pending_void == 0i64
+        assert s.data.overview.net_worth_text == "$6,165.00"
+        assert s.data.overview.month_expense_text == "$0.00"
+    }
+}

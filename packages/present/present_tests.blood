@@ -1,0 +1,76 @@
+namespace bm.present
+
+test "format_pct_bps and render_balances_table" {
+    assert format_pct_bps(6176i64) == "61.8%"
+    let rep = bm.core.BalancesReport {
+        as_of: "2026-12-24",
+        base_currency: "USD",
+        base_exponent: 2u8,
+        base_symbol: "$",
+        accounts: [
+            bm.core.AccountInfo {
+                id: 1i64,
+                name: "Chase Checking",
+                account_type: "asset",
+                currency: "USD",
+                exponent: 2u8,
+                symbol: "$",
+                institution: "Chase",
+                last4: "1234",
+                archived: false,
+                balance_minor: 512040i64,
+                base_balance_minor: 512040i64,
+                last_reconciled_at: "2026-12-01",
+            },
+            bm.core.AccountInfo {
+                id: 2i64,
+                name: "Revolut EUR",
+                account_type: "asset",
+                currency: "EUR",
+                exponent: 2u8,
+                symbol: "€",
+                institution: "Revolut",
+                last4: "",
+                archived: false,
+                balance_minor: 100000i64,
+                base_balance_minor: 110000i64,
+                last_reconciled_at: "",
+            },
+        ],
+        assets_base_minor: 622040i64,
+        liabilities_base_minor: 0i64,
+        net_worth_base_minor: 622040i64,
+    }
+    let tbl = render_balances_table(rep)
+    assert tbl.contains("$5,120.40")
+    assert tbl.contains("€1,000.00")
+    assert tbl.contains("$6,220.40")
+}
+
+test "table columns line up under Cyrillic and long names" {
+    let t = render_table(["NAME", ">AMOUNT"], [
+        ["Наличные", "38,000.00 RSD"],
+        ["Cash", "₿0.5"],
+        ["An account whose name is far too long to fit into one column", "$1.00"],
+    ])
+    let lines = t.trim_end().split("\n")
+    assert lines.len() == 4u64
+    // Amounts are right-aligned, so every line ends in the same column.
+    for l in lines { assert display_width(l) == display_width(lines[0u64]) }
+    assert t.contains("…")
+}
+
+priv fn quiet_day(date: str, net_worth: i64) -> bm.core.DailyChartPoint {
+    bm.core.DailyChartPoint { date: date.clone(), net_worth_minor: net_worth, income_minor: 0i64, expense_minor: 0i64 }
+}
+
+test "axis labels stay short and tell nearby values apart" {
+    assert format_compact_money(1625648i64, "USD", 2u8, "$", 1u8) == "$16.2k"
+    assert format_compact_money(1625648i64, "USD", 2u8, "$", 2u8) == "$16.25k"
+    assert format_compact_money(1099678357374i64, "USD", 2u8, "$", 1u8) == "$10.9B"
+    assert format_compact_money(-250000000i64, "RSD", 2u8, "RSD", 1u8) == "-2.5M RSD"
+    assert format_compact_money(95000i64, "USD", 2u8, "$", 1u8) == "$950"
+
+    let vm = build_chart_vm([quiet_day("2026-12-23", 1625000i64), quiet_day("2026-12-24", 1629000i64)], "USD", 2u8, "$")
+    assert vm.nw_max_text != vm.nw_mid_text && vm.nw_mid_text != vm.nw_min_text
+}

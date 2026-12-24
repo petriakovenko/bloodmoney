@@ -1,0 +1,125 @@
+namespace bm.store
+
+// ---- SQL helpers: every SQLite failure leaves this package as `bm.core.Error.Storage` ----
+
+priv fn map_sql_err(e: sql.Error) -> bm.core.Error {
+    match e {
+        .Busy | .Timeout => bm.core.Error.Storage { detail: "the ledger is busy in another process, try again" }
+        _ => bm.core.Error.Storage { detail: "$e" }
+    }
+}
+
+priv fn db_exec(s: str, params: [sql.Val]) -> i64 needs { sql.Db } fails { bm.core.Error } {
+    try { sql.exec(s, params)? } catch { e => fail map_sql_err(e) }
+}
+
+priv fn db_scalar<T: sql.FromVal>(s: str, params: [sql.Val]) -> T needs { sql.Db } fails { bm.core.Error } {
+    try { sql.scalar<T>(s, params)? } catch { e => fail map_sql_err(e) }
+}
+
+priv fn db_scalar_opt<T: sql.FromVal>(s: str, params: [sql.Val]) -> Option<T> needs { sql.Db } fails { bm.core.Error } {
+    try { sql.scalar_opt<T>(s, params)? } catch { e => fail map_sql_err(e) }
+}
+
+priv fn db_query_as<T: sql.Row>(s: str, params: [sql.Val]) -> Vec<T> needs { sql.Db } fails { bm.core.Error } {
+    try { sql.query_as<T>(s, params)? } catch { e => fail map_sql_err(e) }
+}
+
+priv fn db_query_opt<T: sql.Row>(s: str, params: [sql.Val]) -> Option<T> needs { sql.Db } fails { bm.core.Error } {
+    try { sql.query_opt<T>(s, params)? } catch { e => fail map_sql_err(e) }
+}
+
+priv fn db_query_one<T: sql.Row>(s: str, params: [sql.Val]) -> T needs { sql.Db } fails { bm.core.Error } {
+    try { sql.query_one<T>(s, params)? } catch { e => fail map_sql_err(e) }
+}
+
+priv struct WriteTx {
+    pub id: u64
+    pub committed: bool
+}
+
+/// Runs `body` in one write transaction and commits it; any failure rolls back.
+/// `body` gets the transaction id and must run its statements under `provide { sql.InTx(id) }`.
+priv fn write_tx<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } fails { bm.core.Error, E } {
+    let id = try { sql.Db.begin(sql.TxMode.Immediate)? } catch { e => fail map_sql_err(e) }
+    let handle = WriteTx { id, committed: false }
+    defer {
+        let WriteTx { id, committed } = move handle
+        if !committed { let _ = (try sql.Db.rollback(id)).ok() }
+    }
+    let out = body(id)?
+    try { sql.Db.commit(id)? } catch { e => fail map_sql_err(e) }
+    handle.committed = true
+    out
+}
+
+pub fn ensure_durability() needs { sql.sqlite.Sqlite } fails { bm.core.Error } {
+    try {
+        sql.sqlite.Sqlite.pragma_exec("synchronous = FULL")?
+    } catch {
+        e => fail map_sql_err(e)
+    }
+}
+
+// ---- Time ----
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } {
+    std.time.wall_ns() / 1000000i64
+}
+
+/// Today's date where the user is. Falls back to UTC only when the system can't tell its zone.
+pub fn today_iso() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let dt = try { std.time.local(now)? } catch { std.sys.IoError { .. } => std.time.utc(now) }
+    std.time.format_date(dt.date)
+}
+
+/// A user-entered date, or today when it is blank.
+priv fn date_or_today(raw: str) -> str needs { std.sys.Clock } fails { bm.core.Error } {
+    if raw.trim().is_empty() { today_iso() } else { bm.core.validate_date(raw)? }
+}
+
+/// Date range of a report; a blank end defaults to the matching end of the current month.
+priv fn range_or_month(from_raw: str, to_raw: str) -> (str, str) needs { std.sys.Clock } fails { bm.core.Error } {
+    let bounds = bm.core.month_bounds(today_iso())?
+    let from_d = if from_raw.trim().is_empty() { bounds.0 } else { bm.core.validate_date(from_raw)? }
+    let to_d = if to_raw.trim().is_empty() { bounds.1 } else { bm.core.validate_date(to_raw)? }
+    if from_d > to_d {
+        fail bm.core.Error.InvalidInput { detail: "The start date $from_d is after the end date $to_d." }
+    }
+    (from_d, to_d)
+}
+
+priv fn non_blank(raw: str, fallback: str) -> str {
+    let s = raw.trim()
+    if s.is_empty() { fallback.clone() } else { s }
+}
+
+// ---- Ledger metadata ----
+
+/// Bumps the ledger revision that running apps poll to notice outside changes.
+priv fn bump_rev() needs { sql.Db } fails { bm.core.Error } {
+    let next = get_rev()? + 1i64
+    let _ = db_exec(
+        "INSERT INTO meta(key, value) VALUES('rev', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [sql.text("$next")],
+    )?
+}
+
+pub fn get_rev() -> i64 needs { sql.Db } fails { bm.core.Error } {
+    std.num.parse_i64(get_meta("rev")? ?? "0") ?? 0i64
+}
+
+pub fn get_meta(key: str) -> Option<str> needs { sql.Db } fails { bm.core.Error } {
+    db_scalar_opt<str>("SELECT value FROM meta WHERE key = ?", [sql.text(key)])?
+}
+
+/// True once `init_ledger` has completed on this database.
+pub fn is_initialized() -> bool needs { sql.Db } fails { bm.core.Error } {
+    let found = db_scalar<i64>("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'", [])?
+    found > 0i64 && get_meta("base_currency")?.is_some()
+}
+
+pub fn get_base_currency() -> bm.core.Currency needs { sql.Db } fails { bm.core.Error } {
+    get_currency(get_meta("base_currency")? ?? "USD")?
+}

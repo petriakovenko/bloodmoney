@@ -1,0 +1,87 @@
+/// Currencies: the base currency, a prompt that lets an agent fetch rates, and every rate.
+namespace bm.desktop
+
+priv fn fx_source_name(src: str) -> str {
+    if src == "app" { "Edited in app" }
+    else if src == "manual" || src == "cli" { "Set from the command line" }
+    else { src.clone() }
+}
+
+priv fn draw_fx_editor(s: State, code: str, p: Palette, mut v: ui.View<Msg>) {
+    let base = s.data.overview.base_currency
+    let from = if s.fx_inverted { base } else { code }
+    let to = if s.fx_inverted { code } else { base }
+    v.col("edit", ui.Box { gap: 6.0, pad: ui.Insets { left: 30.0, top: 0.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+        v.row("r", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            draw_txt(mut v, "a", "1 $from =", 12.5, ui.FACE_REGULAR, p.quiet, .Left, .Hug)
+            v.col("f", ui.Box { w: .Fixed { pt: 170.0 } }) { mut v =>
+                draw_input(p, mut v, "in", "e.g. 1.10", s.fx_rate, .FxRate, 30.0, .Some(Msg.FxEditSave))
+            }
+            draw_txt(mut v, "b", to, 12.5, ui.FACE_MEDIUM, p.quiet, .Left, .Hug)
+            btn(p, mut v, "save", .Primary, "Save", Msg.FxEditSave)
+            btn(p, mut v, "cancel", .Ghost, "Cancel", Msg.FxEditCancel)
+        }
+        draw_error(p, mut v, "err", s.fx_error)
+    }
+}
+
+priv fn draw_fx_row(s: State, cur: bm.core.Currency, p: Palette, mut v: ui.View<Msg>) {
+    let editing = s.fx_code == cur.code
+    let rate_text = "No rate set"
+    let meta = "${cur.symbol} · set a rate to include it in net worth"
+    if find_fx(s, cur.code) is .Some(fx) {
+        rate_text = bm.core.format_fx_pair(cur.code, s.data.overview.base_currency, fx.rate_num, fx.rate_den)
+        meta = if fx.source == "seed" { "${cur.symbol} · Starting rate, not updated yet" } else { "${cur.symbol} · ${fx_source_name(fx.source)} · ${fx.as_of}" }
+    }
+    v.col("c_${cur.code}", ui.Box { pad: ui.Insets.xy(16.0, 11.0), gap: 8.0 }) { mut v =>
+        v.row("top", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+            draw_icon(mut v, "ic", currency_symbol_sf(cur.code), 14.0, p.icon_dim)
+            draw_title_sub(p, mut v, "${cur.code} · ${cur.name}", meta, ui.FACE_REGULAR)
+            draw_txt(mut v, "rate", rate_text, 13.0, ui.FACE_TABULAR_MONO, p.text, .Right, .Hug)
+            if !editing { btn(p, mut v, "ed", .Subtle, "Edit", Msg.FxEditStart { code: cur.code.clone() }) }
+        }
+        if editing { draw_fx_editor(s, cur.code, p, mut v) }
+    }
+}
+
+/// A row that copies a prompt when clicked.
+priv fn draw_prompt_row(p: Palette, mut v: ui.View<Msg>, key: str, sym: str, title: str, sub: str, move copy: Msg) {
+    v.row(key, row_box(p, mut v, true)) { mut v =>
+        v.on_click(move copy)
+        draw_icon(mut v, "ic", sym, 15.0, p.icon_dim)
+        draw_title_sub(p, mut v, title, sub, ui.FACE_REGULAR)
+        draw_icon(mut v, "cp", "doc.on.doc", 12.0, p.quiet)
+        draw_txt(mut v, "ct", "Copy prompt", 12.0, ui.FACE_MEDIUM, p.text, .Left, .Hug)
+    }
+}
+
+priv fn draw_currencies(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let base = s.data.overview.base_currency
+    draw_page_header(p, mut v, "Currencies") { mut v =>
+        sym_btn(p, mut v, "add", .Subtle, "plus", "Add currency", false, Msg.CurrencyOpen)
+    }
+
+    draw_section_note(p, mut v, "sh_base", "Reporting currency", "")
+    v.col("base", card_box(p, mut v)) { mut v =>
+        v.row("r", row_box(p, mut v, false)) { mut v =>
+            draw_icon(mut v, "ic", currency_symbol_sf(base), 15.0, p.icon_dim)
+            draw_title_sub(p, mut v, base, "Net worth and reports convert every account into $base.", ui.FACE_REGULAR)
+        }
+    }
+
+    draw_section_note(p, mut v, "sh_agent", "Update rates with an agent", "Paste into OpenCode or Claude")
+    v.col("agent", card_box(p, mut v)) { mut v =>
+        draw_prompt_row(p, mut v, "rates", "sparkles", "Fetch today's rates", foreign_codes(s), Msg.CopyPrompt { text: rates_prompt(s), label: "the exchange rate prompt" })
+    }
+
+    draw_section_note(p, mut v, "sh_fx", "Exchange rates", "Net worth follows a new rate at once")
+    v.col("rates", card_box(p, mut v)) { mut v =>
+        let shown: u64 = 0u64
+        for cur in s.data.currencies {
+            if cur.code == base { continue }
+            if shown > 0u64 { draw_hairline(p, mut v, "div_$shown") }
+            shown += 1u64
+            draw_fx_row(s, cur, p, mut v)
+        }
+    }
+}

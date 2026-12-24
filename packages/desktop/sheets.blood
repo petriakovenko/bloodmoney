@@ -1,0 +1,185 @@
+/// The sheets: quick entry, add account, add currency.
+namespace bm.desktop
+
+priv const QUICK_W: f32 = 548.0
+priv const ACCOUNT_W: f32 = 484.0
+priv const CURRENCY_W: f32 = 460.0
+priv const SEGMENTS_H: f32 = 30.0
+priv const QUICK_DATE_W: f32 = 132.0
+priv const QUICK_CURRENCY_W: f32 = 104.0
+priv const COL_GAP: f32 = 10.0
+
+/// Where the first row of fields in a sheet starts.
+priv const SHEET_TOP: f32 = 60.0
+
+// ---- Quick entry ----
+
+priv fn quick_kind_ix(k: QuickKind) -> u64 {
+    match k {
+        .Spend => 0u64
+        .Income => 1u64
+        .Transfer => 2u64
+        .Balance => 3u64
+    }
+}
+
+/// True when a transfer lands in another currency, so what arrives can differ from the rate.
+priv fn quick_crosses(s: State, acct: bm.core.AccountInfo) -> bool {
+    if s.quick_kind != .Transfer { return false }
+    match quick_to_account(s) {
+        .Some(to) => to.currency != acct.currency
+        .None => false
+    }
+}
+
+priv fn draw_quick_fields(s: State, acct: bm.core.AccountInfo, p: Palette, mut v: ui.View<Msg>) {
+    let entry = quick_entry_currency(s, acct)
+    let is_flow = s.quick_kind == .Spend || s.quick_kind == .Income
+    let crosses = quick_crosses(s, acct)
+    v.row("r1", ui.Box { gap: COL_GAP }) { mut v =>
+        let label = if s.quick_kind == .Balance { balance_label(acct) } else if crosses { "Sent (${acct.currency})" } else { "Amount (${entry.code})" }
+        draw_field(p, mut v, "amount", label, .Fill, "0.00", s.quick_amount, .QuickAmount, .Some(Msg.QuickSubmit))
+        if is_flow { draw_select(p, mut v, "currency", "Currency", .Fixed { pt: QUICK_CURRENCY_W }, entry.code, s.pick == .QuickCurrency, .QuickCurrency) }
+        if crosses {
+            let code = match quick_to_account(s) { .Some(to) => to.currency, .None => "" }
+            draw_field(p, mut v, "received", "Received ($code)", .Fill, "By rate", s.quick_received, .QuickReceived, .Some(Msg.QuickSubmit))
+        }
+        draw_field(p, mut v, "date", "Date", .Fixed { pt: QUICK_DATE_W }, "YYYY-MM-DD", s.quick_date, .QuickDate, .Some(Msg.QuickSubmit))
+    }
+    if s.quick_hint is .Some(h) {
+        draw_line(mut v, "hint", h.text, 12.0, ui.FACE_REGULAR, if h.ok { p.quiet } else { p.warn }, .Left, .Fill, HINT_H)
+    }
+    v.row("r2", ui.Box { gap: COL_GAP }) { mut v =>
+        draw_select(p, mut v, "account", if s.quick_kind == .Transfer { "From" } else { "Account" }, .Fill, "${acct.name} (${acct.currency})", s.pick == .QuickAccount, .QuickAccount)
+        if s.quick_kind == .Transfer {
+            let to_text = match quick_to_account(s) { .Some(to) => "${to.name} (${to.currency})", .None => "No other account" }
+            draw_select(p, mut v, "to", "To", .Fill, to_text, s.pick == .QuickToAccount, .QuickToAccount)
+        }
+        if is_flow {
+            let cat_text = match quick_category(s) { .Some(c) => c.name, .None => "No categories" }
+            draw_select(p, mut v, "category", "Category", .Fill, cat_text, s.pick == .QuickCategory, .QuickCategory)
+        }
+    }
+    if s.quick_kind != .Balance {
+        let (label, example) = match s.quick_kind {
+            .Income => ("Source", "Acme Corp")
+            .Transfer => ("Title (optional)", "Card payment")
+            _ => ("Payee", "Trader Joe's")
+        }
+        draw_field(p, mut v, "payee", label, .Fill, example, s.quick_payee, .QuickPayee, .Some(Msg.QuickSubmit))
+    }
+    draw_field(p, mut v, "note", "Note (optional)", .Fill, "Anything to remember", s.quick_note, .QuickNote, .Some(Msg.QuickSubmit))
+}
+
+/// Category list with a field at the bottom that adds a new one.
+priv fn draw_category_menu(s: State, p: Palette, mut v: ui.View<Msg>, w: f32) {
+    let cats = quick_categories(s)
+    let chosen: i64 = match quick_category(s) { .Some(c) => c.id, .None => 0i64 }
+    let items: Vec<MenuItem> = []
+    for c in cats { items.push(MenuItem { label: c.name.clone(), detail: "", selected: c.id == chosen }) }
+    draw_menu(p, mut v, .Fixed { pt: w }, items, |i| Msg.PickId { pick: .QuickCategory, id: cats[i].id }) { mut v =>
+        draw_hairline(p, mut v, "div")
+        v.row("new", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
+            draw_input(p, mut v, "in", "New category", s.quick_new_cat, .QuickNewCategory, BTN_H, .Some(Msg.QuickAddCategory))
+            btn(p, mut v, "add", .Subtle, "Add", Msg.QuickAddCategory)
+        }
+        draw_error(p, mut v, "err", s.quick_new_cat_error)
+    }
+}
+
+priv fn draw_quick_menu(s: State, acct: bm.core.AccountInfo, p: Palette, mut v: ui.View<Msg>) {
+    let inner = QUICK_W - (SHEET_PAD * 2.0)
+    let half = (inner - COL_GAP) * 0.5
+    let r1 = SHEET_TOP + SEGMENTS_H + SHEET_GAP + FIELD_H + MENU_GAP
+    let r2 = r1 + SHEET_GAP + FIELD_H + (if s.quick_hint.is_some() { HINT_H + SHEET_GAP } else { 0.0 })
+    match s.pick {
+        .QuickCurrency => {
+            let entry = quick_entry_currency(s, acct)
+            let items: Vec<MenuItem> = []
+            for c in s.data.currencies { items.push(MenuItem { label: c.code.clone(), detail: c.name.clone(), selected: c.code == entry.code }) }
+            let w: f32 = 236.0
+            draw_menu_at(mut v, SHEET_PAD + inner - QUICK_DATE_W - COL_GAP - w, r1) { mut v =>
+                draw_menu(p, mut v, .Fixed { pt: w }, items, |i| Msg.PickCode { pick: .QuickCurrency, code: s.data.currencies[i].code.clone() }) { mut _v => () }
+            }
+        }
+        .QuickAccount => draw_menu_at(mut v, SHEET_PAD, r2) { mut v =>
+            draw_menu(p, mut v, .Fixed { pt: half }, account_menu_items(s, acct.id), |i| Msg.PickId { pick: .QuickAccount, id: s.data.accounts[i].id }) { mut _v => () }
+        }
+        .QuickToAccount => {
+            let to_id: i64 = match quick_to_account(s) { .Some(to) => to.id, .None => 0i64 }
+            draw_menu_at(mut v, SHEET_PAD + half + COL_GAP, r2) { mut v =>
+                draw_menu(p, mut v, .Fixed { pt: half }, account_menu_items(s, to_id), |i| Msg.PickId { pick: .QuickToAccount, id: s.data.accounts[i].id }) { mut _v => () }
+            }
+        }
+        .QuickCategory => draw_menu_at(mut v, SHEET_PAD + half + COL_GAP, r2) { mut v => draw_category_menu(s, p, mut v, half) }
+        _ => ()
+    }
+}
+
+priv fn draw_quick_sheet(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let chosen = quick_account(s)
+    draw_sheet(p, mut v, "Quick entry", QUICK_W, s.pick != .None, Msg.QuickSubmit, { mut v =>
+        ui.kit.segments(mut v, "kind", ["Spend", "Income", "Transfer", "Balance"], quick_kind_ix(s.quick_kind), QUICK_W - (SHEET_PAD * 2.0), .Dark, |ix| Msg.QuickSetKind { ix })
+        if chosen is .Some(acct) {
+            draw_quick_fields(s, acct, p, mut v)
+        } else {
+            v.row("none", ui.Box { align: .Center, gap: 12.0 }) { mut v =>
+                draw_txt(mut v, "t", "Entries need an account to belong to.", 12.5, ui.FACE_REGULAR, p.quiet, .Left, .Fill)
+                sym_btn(p, mut v, "add", .Primary, "plus", "Add account", false, Msg.AccountOpen)
+            }
+        }
+        draw_sheet_actions(p, mut v, s.modal_error, "Save", chosen.is_some(), Msg.QuickSubmit)
+    }, { mut v =>
+        if chosen is .Some(acct) { draw_quick_menu(s, acct, p, mut v) }
+    })
+}
+
+// ---- Add account ----
+
+priv fn draw_account_sheet(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let inner = ACCOUNT_W - (SHEET_PAD * 2.0)
+    let currency = find_currency(s, s.account_currency)
+    draw_sheet(p, mut v, "Add account", ACCOUNT_W, s.pick != .None, Msg.AccountSubmit, { mut v =>
+        draw_field(p, mut v, "name", "Name", .Fill, "Chase Checking, Revolut EUR, Cash RSD", s.account_name, .AccountName, .Some(Msg.AccountSubmit))
+        v.col("type", ui.Box { gap: LABEL_GAP }) { mut v =>
+            draw_label(p, mut v, "Type")
+            ui.kit.segments(mut v, "seg", ["Money I have", "Money I owe"], s.account_type_ix, inner, .Dark, |ix| Msg.AccountType { ix })
+        }
+        let cur_text = match currency { .Some(c) => "${c.code} · ${c.name}", .None => "Choose a currency" }
+        draw_select(p, mut v, "currency", "Currency", .Fill, cur_text, s.pick == .AccountCurrency, .AccountCurrency)
+        v.row("r", ui.Box { gap: COL_GAP }) { mut v =>
+            draw_field(p, mut v, "opening", if s.account_type_ix == 1u64 { "Owed today" } else { "Balance today" }, .Fill, "0.00", s.account_opening, .AccountOpening, .Some(Msg.AccountSubmit))
+            draw_field(p, mut v, "institution", "Bank (optional)", .Fill, "Chase, Revolut", s.account_institution, .AccountInstitution, .Some(Msg.AccountSubmit))
+        }
+        draw_sheet_actions(p, mut v, s.modal_error, "Add account", true, Msg.AccountSubmit)
+    }, { mut v =>
+        let items: Vec<MenuItem> = []
+        for c in s.data.currencies { items.push(MenuItem { label: "${c.code} · ${c.name}", detail: c.symbol.clone(), selected: c.code == s.account_currency }) }
+        let type_h = LABEL_H + LABEL_GAP + SEGMENTS_H
+        draw_menu_at(mut v, SHEET_PAD, SHEET_TOP + FIELD_H + SHEET_GAP + type_h + SHEET_GAP + FIELD_H + MENU_GAP) { mut v =>
+            draw_menu(p, mut v, .Fixed { pt: inner }, items, |i| Msg.PickCode { pick: .AccountCurrency, code: s.data.currencies[i].code.clone() }) { mut _v => () }
+        }
+    })
+}
+
+// ---- Add currency ----
+
+priv fn draw_currency_sheet(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let typed = s.currency_code.value.trim()
+    let code = if typed.is_empty() { "unit" } else { typed }
+    draw_sheet(p, mut v, "Add currency", CURRENCY_W, false, Msg.CurrencySubmit, { mut v =>
+        v.row("r1", ui.Box { gap: COL_GAP }) { mut v =>
+            draw_field(p, mut v, "code", "Code", .Fixed { pt: 120.0 }, "TRY", s.currency_code, .CurrencyCode, .Some(Msg.CurrencySubmit))
+            draw_field(p, mut v, "name", "Name", .Fill, "Turkish Lira", s.currency_name, .CurrencyName, .Some(Msg.CurrencySubmit))
+        }
+        v.row("r2", ui.Box { gap: COL_GAP }) { mut v =>
+            draw_field(p, mut v, "symbol", "Symbol", .Fixed { pt: 120.0 }, "₺", s.currency_symbol, .CurrencySymbol, .Some(Msg.CurrencySubmit))
+            draw_field(p, mut v, "rate", "1 $code in ${s.data.overview.base_currency}", .Fill, "0.029 or 1/35", s.currency_rate, .CurrencyRate, .Some(Msg.CurrencySubmit))
+        }
+        v.col("dec", ui.Box { gap: LABEL_GAP }) { mut v =>
+            draw_label(p, mut v, "Decimal places")
+            ui.kit.segments(mut v, "seg", ["2 (most money)", "0 (whole units)", "8 (crypto)"], s.currency_decimals_ix, CURRENCY_W - (SHEET_PAD * 2.0), .Dark, |ix| Msg.CurrencyDecimals { ix })
+        }
+        draw_sheet_actions(p, mut v, s.modal_error, "Add currency", true, Msg.CurrencySubmit)
+    }, { mut _v => () })
+}

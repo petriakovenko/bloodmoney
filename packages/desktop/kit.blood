@@ -1,0 +1,441 @@
+/// Colours, sizes and the small building blocks every screen is made of.
+namespace bm.desktop
+
+// Pitch-neutral dark palette (text colours pass WCAG AA on every surface they are used on).
+pub struct Palette {
+    pub sidebar_bg: ui.Color
+    pub canvas_bg: ui.Color
+    pub group_bg: ui.Color
+    pub menu_bg: ui.Color
+    pub row_hover: ui.Color
+    pub btn_hover: ui.Color
+    pub input_bg: ui.Color
+    pub pill_active: ui.Color
+    pub hairline: ui.Color
+    pub border: ui.Color
+    pub text: ui.Color
+    pub quiet: ui.Color
+    pub faint: ui.Color
+    pub icon_dim: ui.Color
+    pub accent: ui.Color
+    pub accent_hover: ui.Color
+    pub on_accent: ui.Color
+    pub ok: ui.Color
+    pub warn: ui.Color
+    pub danger: ui.Color
+}
+
+priv fn dark_palette() -> Palette {
+    Palette {
+        sidebar_bg: ui.Color.from_rgb(0x0b0b0du32, 1.0),
+        canvas_bg: ui.Color.from_rgb(0x141416u32, 1.0),
+        group_bg: ui.Color.from_rgb(0x1b1b1eu32, 1.0),
+        menu_bg: ui.Color.from_rgb(0x1f1f24u32, 1.0),
+        row_hover: ui.Color.from_rgb(0x222226u32, 1.0),
+        btn_hover: ui.Color.from_rgb(0x2b2b31u32, 1.0),
+        input_bg: ui.Color.from_rgb(0x121214u32, 1.0),
+        pill_active: ui.Color.from_rgb(0x212125u32, 1.0),
+        hairline: ui.Color.from_rgb(0x242428u32, 1.0),
+        border: ui.Color.from_rgb(0x2a2a30u32, 1.0),
+        text: ui.Color.from_rgb(0xf2f2f4u32, 1.0),
+        quiet: ui.Color.from_rgb(0x9a9aa3u32, 1.0),
+        faint: ui.Color.from_rgb(0x7e7e88u32, 1.0),
+        icon_dim: ui.Color.from_rgb(0x6e6e78u32, 1.0),
+        accent: ui.Color.from_rgb(0xc43b36u32, 1.0),
+        accent_hover: ui.Color.from_rgb(0xd44640u32, 1.0),
+        on_accent: ui.Color.from_rgb(0xffffffu32, 1.0),
+        ok: ui.Color.from_rgb(0x4cd964u32, 1.0),
+        warn: ui.Color.from_rgb(0xe5b55cu32, 1.0),
+        danger: ui.Color.from_rgb(0xf27873u32, 1.0),
+    }
+}
+
+priv const SIDEBAR_W: f32 = 236.0
+priv const PAGE_PAD: f32 = 28.0
+priv const PAGE_MAX_W: f32 = 1080.0
+priv const BTN_H: f32 = 28.0
+priv const INPUT_H: f32 = 34.0
+priv const LABEL_H: f32 = 16.0
+priv const LABEL_GAP: f32 = 4.0
+/// A label with its input or dropdown under it.
+priv const FIELD_H: f32 = 54.0
+/// Space between a dropdown and its menu.
+priv const MENU_GAP: f32 = 4.0
+priv const SHEET_PAD: f32 = 20.0
+priv const SHEET_GAP: f32 = 12.0
+priv const HINT_H: f32 = 16.0
+
+/// Width the page content gets in the current window.
+priv fn page_width(mut v: ui.View<Msg>) -> f32 {
+    std.num.min(v.width() - SIDEBAR_W - (PAGE_PAD * 2.0), PAGE_MAX_W)
+}
+
+priv fn tone_color(p: Palette, tone: bm.present.Tone) -> ui.Color {
+    match tone {
+        .Positive => p.ok
+        .Negative => p.danger
+        .Warn => p.warn
+        .Accent => p.accent
+        .Neutral => p.text
+    }
+}
+
+// ---- Text, icons, lines ----
+
+priv fn draw_txt(mut v: ui.View<Msg>, key: str, txt: str, size_pt: f32, face: u8, col: ui.Color, align: ui.TextAlign, w: ui.Sizing) {
+    v.text_box(key, txt, w, .Hug, v.style(ui.Style {
+        font: ui.Font.aligned(size_pt, face, align),
+        color: .Some(col),
+    }))
+}
+
+/// Text that keeps to one line of height `h`, whatever its length.
+priv fn draw_line(mut v: ui.View<Msg>, key: str, txt: str, size_pt: f32, face: u8, col: ui.Color, align: ui.TextAlign, w: ui.Sizing, h: f32) {
+    v.text_box(key, txt, w, .Fixed { pt: h }, v.style(ui.Style {
+        font: ui.Font.aligned(size_pt, face, align),
+        color: .Some(col),
+    }))
+}
+
+priv fn draw_icon(mut v: ui.View<Msg>, key: str, sym: str, size: f32, col: ui.Color) {
+    v.system_symbol(key, sym, size + 4.0, size, 1u8, .Color { color: col })
+}
+
+priv fn draw_dot(mut v: ui.View<Msg>, key: str, col: ui.Color) {
+    v.rect(key, ui.Box {
+        w: .Fixed { pt: 7.0 },
+        h: .Fixed { pt: 7.0 },
+        style: v.style(ui.Style { bg: .Some(col), radius: 3.5 }),
+    })
+}
+
+priv fn draw_hairline(p: Palette, mut v: ui.View<Msg>, key: str) {
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(p.hairline) }) })
+}
+
+priv fn draw_vline(p: Palette, mut v: ui.View<Msg>, key: str) {
+    v.rect(key, ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: v.style(ui.Style { bg: .Some(p.hairline) }) })
+}
+
+// ---- Buttons ----
+
+@derive(Copy, Eq)
+pub enum Look {
+    Primary
+    Subtle
+    Ghost
+}
+
+priv fn button_style(p: Palette, look: Look, font_pt: f32) -> ui.Style {
+    let base = ui.Style {
+        radius: 7.0,
+        pad: ui.Insets.xy(11.0, (BTN_H - 18.0) * 0.5),
+        font: ui.Font.aligned(font_pt, if look == .Primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, .Center),
+    }
+    match look {
+        .Primary => ui.Style { bg: .Some(p.accent), hover_bg: .Some(p.accent_hover), color: .Some(p.on_accent), ..base }
+        .Subtle => ui.Style {
+            bg: .Some(p.pill_active),
+            hover_bg: .Some(p.btn_hover),
+            border: .Some(p.border),
+            border_w: 1.0,
+            color: .Some(p.text),
+            ..base
+        }
+        .Ghost => ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(p.btn_hover), color: .Some(p.quiet), hover_color: .Some(p.text), ..base }
+    }
+}
+
+priv fn btn(p: Palette, mut v: ui.View<Msg>, key: str, look: Look, label: str, move msg: Msg) {
+    v.button_box(key, label, .Hug, .Fixed { pt: BTN_H }, v.style(button_style(p, look, 12.0)), move msg)
+}
+
+/// A button with a symbol before (or, with `trailing`, after) its label.
+priv fn sym_btn(p: Palette, mut v: ui.View<Msg>, key: str, look: Look, sym: str, label: str, trailing: bool, move msg: Msg) {
+    let ink = if look == .Primary { p.on_accent } else if look == .Subtle { p.text } else { p.quiet }
+    let dim = if look == .Subtle { p.quiet } else { ink }
+    let st = v.style(button_style(p, look, 12.0))
+    v.row(key, ui.Box { w: .Hug, h: .Fixed { pt: BTN_H }, gap: 5.0, align: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        if !trailing { draw_icon(mut v, "ic", sym, 10.0, dim) }
+        draw_txt(mut v, "t", label, 12.0, if look == .Primary { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, ink, .Center, .Hug)
+        if trailing { draw_icon(mut v, "ic", sym, 9.0, dim) }
+    }
+}
+
+/// A square button that is only a symbol; `name` is what VoiceOver says.
+priv fn icon_btn(p: Palette, mut v: ui.View<Msg>, key: str, sym: str, name: str, move msg: Msg) {
+    v.row(key, ui.Box {
+        w: .Fixed { pt: BTN_H },
+        h: .Fixed { pt: BTN_H },
+        align: .Center,
+        justify: .Center,
+        style: v.style(ui.Style { radius: 7.0, hover_bg: .Some(p.btn_hover) }),
+    }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0u8, name)
+        draw_icon(mut v, "ic", sym, 12.0, p.quiet)
+    }
+}
+
+// ---- Page structure ----
+
+@inline
+priv fn draw_page_header(p: Palette, mut v: ui.View<Msg>, title: str, actions: |mut ui.View<Msg>| -> ()) {
+    v.row("page_hdr", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
+        draw_txt(mut v, "h1", title, 20.0, ui.FACE_SEMIBOLD, p.text, .Left, .Hug)
+        v.row("act", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v => actions(mut v) }
+    }
+}
+
+/// Title over a card, with room for a note or a button at the right.
+@inline
+priv fn draw_section(p: Palette, mut v: ui.View<Msg>, key: str, title: str, right: |mut ui.View<Msg>| -> ()) {
+    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 2.0, top: 8.0, right: 2.0, bottom: 0.0 } }) { mut v =>
+        draw_txt(mut v, "t", title, 12.5, ui.FACE_MEDIUM, p.quiet, .Left, .Hug)
+        right(mut v)
+    }
+}
+
+priv fn draw_section_note(p: Palette, mut v: ui.View<Msg>, key: str, title: str, note: str) {
+    draw_section(p, mut v, key, title) { mut v =>
+        if !note.is_empty() { draw_txt(mut v, "r", note, 11.5, ui.FACE_REGULAR, p.faint, .Right, .Hug) }
+    }
+}
+
+priv fn card_style(p: Palette, mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(p.group_bg), border: .Some(p.border), border_w: 1.0, radius: 10.0 })
+}
+
+priv fn card_box(p: Palette, mut v: ui.View<Msg>) -> ui.Box {
+    ui.Box { w: .Fill, style: card_style(p, mut v) }
+}
+
+priv fn row_box(p: Palette, mut v: ui.View<Msg>, hover: bool) -> ui.Box {
+    ui.Box {
+        align: .Center,
+        gap: 12.0,
+        style: v.style(ui.Style {
+            pad: ui.Insets.xy(16.0, 11.0),
+            hover_bg: if hover { .Some(p.row_hover) } else { .None },
+        }),
+    }
+}
+
+/// Two lines of text that take the free width of a row.
+priv fn draw_title_sub(p: Palette, mut v: ui.View<Msg>, title: str, sub: str, sub_face: u8) {
+    v.col("l", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+        draw_txt(mut v, "t", title, 13.0, ui.FACE_MEDIUM, p.text, .Left, .Fill)
+        if !sub.is_empty() { draw_txt(mut v, "s", sub, 11.5, sub_face, p.quiet, .Left, .Fill) }
+    }
+}
+
+/// An amount with an optional second line in another currency.
+priv fn draw_amount(p: Palette, mut v: ui.View<Msg>, main: str, col: ui.Color, second: str) {
+    v.col("amt", ui.Box { w: .Hug, gap: 1.0, align: .End }) { mut v =>
+        draw_txt(mut v, "a", main, 13.0, ui.FACE_TABULAR_MONO, col, .Right, .Hug)
+        if !second.is_empty() { draw_txt(mut v, "b", second, 11.0, ui.FACE_TABULAR_MONO, p.quiet, .Right, .Hug) }
+    }
+}
+
+priv fn draw_empty(p: Palette, mut v: ui.View<Msg>, sym: str, text: str) {
+    v.row("empty", row_box(p, mut v, false)) { mut v =>
+        draw_icon(mut v, "ic", sym, 15.0, p.icon_dim)
+        draw_txt(mut v, "t", text, 12.5, ui.FACE_REGULAR, p.quiet, .Left, .Fill)
+    }
+}
+
+// ---- Form fields ----
+
+priv fn draw_label(p: Palette, mut v: ui.View<Msg>, text: str) {
+    draw_line(mut v, "l", text, 12.0, ui.FACE_MEDIUM, p.quiet, .Left, .Fill, LABEL_H)
+}
+
+/// A one-line text field. Return sends `enter` when there is one.
+priv fn draw_input(p: Palette, mut v: ui.View<Msg>, key: str, placeholder: str, f: ui.TextField, field: Field, h: f32, move enter: Option<Msg>) {
+    let st = v.style(ui.Style {
+        // Text starts under the top padding, so this centres one line.
+        pad: ui.Insets.xy(11.0, (h - 20.0) * 0.5),
+        radius: 7.0,
+        bg: .Some(p.input_bg),
+        border_w: 1.0,
+        border: .Some(p.border),
+        hover_border: .Some(p.faint),
+        pressed_border: .Some(p.quiet),
+        color: .Some(if f.value.is_empty() { p.faint } else { p.text }),
+        caret_ink: .Some(p.text),
+    })
+    v.text_field(key, placeholder, f, .{ h: .Fixed { pt: h }, style: st }, |move c| Msg.Edit { field, change: move c })
+    if move enter is .Some(msg) { v.on_key(ui.KeyIn.Enter, ui.Mods {}, move msg) }
+}
+
+/// A label with a text field under it. The field's key is "in".
+priv fn draw_field(p: Palette, mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, placeholder: str, f: ui.TextField, field: Field, move enter: Option<Msg>) {
+    v.col(key, ui.Box { w, gap: LABEL_GAP }) { mut v =>
+        draw_label(p, mut v, label)
+        draw_input(p, mut v, "in", placeholder, f, field, INPUT_H, move enter)
+    }
+}
+
+/// A label with a dropdown under it. The menu itself is drawn separately, over everything else.
+priv fn draw_select(p: Palette, mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, value: str, open: bool, pick: Pick) {
+    v.col(key, ui.Box { w, gap: LABEL_GAP }) { mut v =>
+        draw_label(p, mut v, label)
+        let st = v.style(ui.Style {
+            bg: .Some(p.input_bg),
+            hover_bg: .Some(p.pill_active),
+            border: .Some(if open { p.quiet } else { p.border }),
+            hover_border: .Some(p.faint),
+            border_w: 1.0,
+            radius: 7.0,
+            pad: ui.Insets.xy(11.0, 0.0),
+        })
+        v.row("in", ui.Box { w: .Fill, h: .Fixed { pt: INPUT_H }, align: .Center, gap: 6.0, style: st }) { mut v =>
+            v.on_click(Msg.TogglePick { pick })
+            draw_line(mut v, "val", value, 13.0, ui.FACE_REGULAR, p.text, .Left, .Fill, 17.0)
+            draw_icon(mut v, "chev", if open { "chevron.up" } else { "chevron.down" }, 10.0, p.quiet)
+        }
+    }
+}
+
+priv fn draw_error(p: Palette, mut v: ui.View<Msg>, key: str, text: str) {
+    if !text.is_empty() { draw_txt(mut v, key, text, 12.0, ui.FACE_MEDIUM, p.danger, .Left, .Fill) }
+}
+
+// ---- Dropdown menus ----
+
+pub struct MenuItem {
+    pub label: str
+    pub detail: str
+    pub selected: bool
+}
+
+/// The floating panel of a dropdown. Esc closes it before anything under it.
+@inline
+priv fn draw_menu(p: Palette, mut v: ui.View<Msg>, w: ui.Sizing, items: Vec<MenuItem>, pick: |u64| -> Msg, footer: |mut ui.View<Msg>| -> ()) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.menu_bg),
+        border: .Some(ui.Color.from_rgb(0x34343cu32, 1.0)),
+        border_w: 1.0,
+        radius: 9.0,
+        pad: ui.Insets.all(5.0),
+        shadow_blur: 22.0,
+        shadow_dy: 8.0,
+        shadow_alpha: 0.55,
+        overlay: true,
+        blocks_input: true,
+    })
+    v.col("menu", ui.Box { w, gap: 4.0, style: st }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.ClosePick)
+        v.scroll("list", ui.Box { w: .Fill, max_h: 196.0 }) { mut v =>
+            v.col("items", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                for i in 0u64..items.len() {
+                    let on = items[i].selected
+                    let item_st = v.style(ui.Style {
+                        bg: .Some(if on { p.btn_hover } else { ui.Color.clear() }),
+                        hover_bg: .Some(p.btn_hover),
+                        radius: 6.0,
+                        pad: ui.Insets.xy(10.0, 0.0),
+                    })
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, style: item_st }) { mut v =>
+                        v.on_click(pick(i))
+                        draw_line(mut v, "t", items[i].label, 12.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { p.text } else { p.quiet }, .Left, .Fill, 16.0)
+                        if !items[i].detail.is_empty() { draw_txt(mut v, "d", items[i].detail, 11.5, ui.FACE_TABULAR_MONO, p.faint, .Right, .Hug) }
+                        if on { draw_icon(mut v, "ck", "checkmark", 10.0, p.ok) }
+                    }
+                }
+            }
+        }
+        footer(mut v)
+    }
+}
+
+/// Catches a click anywhere outside an open menu.
+priv fn draw_menu_catcher(mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()), overlay: true, blocks_input: true })
+    v.col("catch", ui.Box { w: .Fill, h: .Fill, style: st }) { mut v => v.on_click(Msg.ClosePick) }
+}
+
+// ---- Sheets ----
+
+/// A sheet over the dimmed window. Esc closes it and Cmd-Return submits, unless a menu is open:
+/// `menu` then draws on top, placed with `draw_menu_at` from the sheet's top left corner.
+@inline
+priv fn draw_sheet(p: Palette, mut v: ui.View<Msg>, title: str, width: f32, menu_open: bool, move submit: Msg, body: |mut ui.View<Msg>| -> (), menu: |mut ui.View<Msg>| -> ()) {
+    let scrim = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.58)), overlay: true, blocks_input: true })
+    let place = ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 20.0, top: 56.0, right: 20.0, bottom: 20.0 } }
+    v.stack("modal", ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
+        v.describe_dialog()
+        if !menu_open {
+            v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseModal)
+            v.key(ui.KeyIn.Enter, ui.Mods { cmd: true }, move submit)
+        }
+        v.col("place", place) { mut v =>
+            let st = v.style(ui.Style {
+                bg: .Some(p.group_bg),
+                border: .Some(p.border),
+                border_w: 1.0,
+                radius: 12.0,
+                pad: ui.Insets.all(SHEET_PAD),
+                shadow_blur: 28.0,
+                shadow_dy: 10.0,
+                shadow_alpha: 0.5,
+            })
+            v.col("sheet", ui.Box { w: .Fixed { pt: width }, gap: SHEET_GAP, style: st }) { mut v =>
+                v.row("hdr", ui.Box { h: .Fixed { pt: BTN_H }, align: .Center, justify: .SpaceBetween }) { mut v =>
+                    draw_txt(mut v, "t", title, 15.5, ui.FACE_SEMIBOLD, p.text, .Left, .Hug)
+                    icon_btn(p, mut v, "x", "xmark", "Close", Msg.CloseModal)
+                }
+                body(mut v)
+            }
+        }
+        if menu_open {
+            draw_menu_catcher(mut v)
+            v.col("menu_place", place) { mut v =>
+                v.stack("anchor", ui.Box { w: .Fixed { pt: width }, h: .Hug }) { mut v => menu(mut v) }
+            }
+        }
+    }
+}
+
+/// Puts a menu `left` and `top` points from the sheet's corner.
+@inline
+priv fn draw_menu_at(mut v: ui.View<Msg>, left: f32, top: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
+}
+
+/// The buttons that end a sheet.
+priv fn draw_sheet_actions(p: Palette, mut v: ui.View<Msg>, error: str, save_label: str, can_save: bool, move submit: Msg) {
+    draw_error(p, mut v, "err", error)
+    v.row("actions", ui.Box { justify: .End, gap: 8.0, align: .Center, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
+        btn(p, mut v, "cancel", .Ghost, "Cancel", Msg.CloseModal)
+        if can_save { btn(p, mut v, "save", .Primary, "$save_label  ⌘↵", move submit) }
+    }
+}
+
+// ---- Symbols ----
+
+priv fn account_symbol(is_liability: bool, currency: str) -> str {
+    if is_liability { "creditcard" }
+    else if currency == "BTC" { "bitcoinsign.circle" }
+    else if currency == "USDT" { "dollarsign.circle" }
+    else { "building.columns" }
+}
+
+priv fn tx_symbol(kind: str) -> str {
+    if kind == "spend" { "arrow.up.right" }
+    else if kind == "income" { "arrow.down.left" }
+    else if kind == "transfer" { "arrow.left.arrow.right" }
+    else if kind == "adjustment" { "slider.horizontal.3" }
+    else { "circle.dotted" }
+}
+
+priv fn currency_symbol_sf(code: str) -> str {
+    if code == "USD" || code == "USDT" { "dollarsign.circle" }
+    else if code == "EUR" { "eurosign.circle" }
+    else if code == "GBP" { "sterlingsign.circle" }
+    else if code == "CHF" { "francsign.circle" }
+    else if code == "RSD" { "banknote" }
+    else if code == "BTC" { "bitcoinsign.circle" }
+    else { "globe" }
+}

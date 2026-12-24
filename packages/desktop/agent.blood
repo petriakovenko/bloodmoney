@@ -1,0 +1,52 @@
+/// Agent: install the skill and the command, copy prompts, find the ledger file.
+namespace bm.desktop
+
+/// One thing to set up: what it is, where it lives, how it stands, and the button that fixes it.
+priv fn draw_setup_row(p: Palette, mut v: ui.View<Msg>, key: str, sym: str, title: str, path: str, status: str, status_col: ui.Color, action: str, move msg: Msg) {
+    v.row(key, row_box(p, mut v, false)) { mut v =>
+        draw_icon(mut v, "ic", sym, 15.0, p.icon_dim)
+        draw_title_sub(p, mut v, title, path, ui.FACE_MONO)
+        if !status.is_empty() { draw_txt(mut v, "st", status, 12.0, ui.FACE_MEDIUM, status_col, .Right, .Hug) }
+        btn(p, mut v, "go", .Subtle, action, move msg)
+    }
+}
+
+priv fn draw_agent(s: State, p: Palette, mut v: ui.View<Msg>) {
+    draw_page_header(p, mut v, "Agent") { mut _v => () }
+
+    let ready = s.cli_linked && s.skill_state == .Current
+    draw_section(p, mut v, "sh_setup", "Control with an agent") { mut v =>
+        v.row("st", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            draw_dot(mut v, "dot", if ready { p.ok } else { p.warn })
+            draw_txt(mut v, "t", if ready { "Ready" } else { "Setup needed" }, 12.0, ui.FACE_MEDIUM, if ready { p.ok } else { p.warn }, .Right, .Hug)
+        }
+    }
+    v.col("setup", card_box(p, mut v)) { mut v =>
+        let (status, col, action) = match s.skill_state {
+            .Missing => ("", p.quiet, "Install")
+            .Outdated => ("Out of date", p.warn, "Update")
+            .Current => ("Installed", p.ok, "Reinstall")
+        }
+        draw_setup_row(p, mut v, "skill", "sparkles", "OpenCode skill", s.skill_label, status, col, action, Msg.InstallSkill)
+        draw_hairline(p, mut v, "h")
+        draw_setup_row(p, mut v, "cli", "terminal", "Command-line tool", s.cli_label, if s.cli_linked { "Linked" } else { "" }, p.ok, if s.cli_linked { "Relink" } else { "Link" }, Msg.InstallCli)
+    }
+
+    draw_section_note(p, mut v, "sh_prompts", "Prompts", "Paste into OpenCode or Claude")
+    v.col("prompts", card_box(p, mut v)) { mut v =>
+        draw_prompt_row(p, mut v, "rates", "dollarsign.arrow.circlepath", "Update exchange rates", foreign_codes(s), Msg.CopyPrompt { text: rates_prompt(s), label: "the exchange rate prompt" })
+        draw_hairline(p, mut v, "h")
+        draw_prompt_row(p, mut v, "summary", "chart.bar", "Summarize my money", "Balances, this month's cashflow, average monthly spend", Msg.CopyPrompt { text: summary_prompt(), label: "the summary prompt" })
+    }
+
+    draw_section_note(p, mut v, "sh_ledger", "Local ledger", "")
+    v.col("ledger", card_box(p, mut v)) { mut v =>
+        draw_setup_row(p, mut v, "db", "internaldrive", "SQLite database", s.db_label, "", p.quiet, "Reveal in Finder", Msg.RevealDb)
+        draw_hairline(p, mut v, "h")
+        v.row("sync", row_box(p, mut v, false)) { mut v =>
+            draw_icon(mut v, "ic", "arrow.clockwise", 15.0, p.icon_dim)
+            draw_title_sub(p, mut v, "Live sync", "Changes made by the command or an agent show up here within two seconds. Revision ${s.data.rev}.", ui.FACE_REGULAR)
+            btn(p, mut v, "go", .Subtle, "Refresh", Msg.RefreshNow)
+        }
+    }
+}

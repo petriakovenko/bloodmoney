@@ -1,0 +1,119 @@
+namespace bm.core
+
+test "parse_minor and format_minor roundtrip for USD and BTC" {
+    assert parse_minor("42.50", 2u8)? == 4250i64
+    assert parse_minor("-123.45", 2u8)? == -12345i64
+    assert parse_minor("100", 2u8)? == 10000i64
+    assert parse_minor("0.05", 2u8)? == 5i64
+    assert parse_minor("0.00000001", 8u8)? == 1i64
+    assert format_minor(512040i64, 2u8) == "5120.40"
+    assert format_minor(-4200i64, 2u8) == "-42.00"
+    assert format_minor(5i64, 2u8) == "0.05"
+    assert format_minor(1i64, 8u8) == "0.00000001"
+}
+
+test "parse_minor rejects excess fractional digits and blanks" {
+    let bad1 = try parse_minor("12.345", 2u8)
+    assert bad1.is_err()
+    let bad2 = try parse_minor("", 2u8)
+    assert bad2.is_err()
+    let bad3 = try parse_minor("abc", 2u8)
+    assert bad3.is_err()
+}
+
+test "format_money handles prefix and suffix currencies" {
+    assert format_money(512040i64, "USD", 2u8, "$") == "$5,120.40"
+    assert format_money(-4200i64, "EUR", 2u8, "€") == "-€42.00"
+    assert format_money(1250000i64, "RSD", 2u8, "RSD") == "12,500.00 RSD"
+    assert format_money(100050i64, "USDT", 2u8, "USDT") == "1,000.50 USDT"
+}
+
+test "convert_minor uses exact rational FX with HalfEven" {
+    // 100.00 EUR at 1.10 USD/EUR = 110.00 USD
+    assert convert_minor(10000i64, 2u8, 2u8, 110i64, 100i64)? == 11000i64
+    // 10000.00 RSD at 1/117 USD/RSD (~85.47 USD)
+    assert convert_minor(1000000i64, 2u8, 2u8, 1i64, 117i64)? == 8547i64
+    // 0.01 BTC (1,000,000 sats) at 100,000 USD/BTC = 1000.00 USD
+    assert convert_minor(1000000i64, 8u8, 2u8, 100000i64, 1i64)? == 100000i64
+}
+
+test "parse_fx_rate and format_fx_pair" {
+    let r1 = parse_fx_rate("1.08")?
+    assert format_fx_decimal(r1.0, r1.1) == "1.08"
+    assert format_fx_pair("EUR", "USD", 108i64, 100i64) == "1 EUR = 1.08 USD"
+    assert format_fx_pair("RSD", "USD", 100i64, 10900i64) == "1 USD = 109.00 RSD"
+    let r2 = parse_fx_rate("1/109")?
+    assert r2.0 == 1i64 && r2.1 == 109i64
+}
+
+test "validate_date and month_bounds" {
+    assert validate_date("2026-12-24")? == "2026-12-24"
+    let bad = try validate_date("2026-02-30")
+    assert bad.is_err()
+    let bounds = month_bounds("2026-02-14")?
+    assert bounds.0 == "2026-02-01"
+    assert bounds.1 == "2026-02-28"
+}
+
+test "property: format_minor then parse_minor is identity" (seed: u64, mut tape: std.Tape) {
+    let mag = tape.pick(1000000000u64).to_i64()
+    let neg = tape.pick(2u64) == 1u64
+    let v = if neg { -mag } else { mag }
+    let s = format_minor(v, 2u8)
+    assert parse_minor(s, 2u8)? == v
+}
+
+test "amounts are read the way people type and paste them" {
+    let good: Vec<(str, i64)> = [
+        ("1,234.50", 123450i64),
+        ("1 234,50", 123450i64),
+        ("1.234,50", 123450i64),
+        ("38\u{a0}000,00", 3800000i64),
+        ("42,5", 4250i64),
+        ("1,234", 123400i64),
+        ("+7", 700i64),
+        ("-1,000.05", -100005i64),
+        (".5", 50i64),
+    ]
+    for c in good { assert parse_minor(c.0, 2u8)? == c.1 }
+    for bad in ["1,23,456", "12 34", "1.2.3", "1,234.5.6", "5 USD", "-", "1e5"] {
+        let r = try parse_minor(bad, 2u8)
+        assert r.is_err()
+    }
+    // "1,234" BTC could be either 1234 or 1.234, so it is not guessed.
+    let btc = try parse_minor("1,234", 8u8)
+    assert btc.is_err()
+}
+
+test "a rate opens for editing with every digit it was saved with" {
+    for typed in ["1.0847", "0.00917431", "95000", "1.08"] {
+        let r = parse_fx_rate(typed)?
+        assert !fx_display_inverted(r.0, r.1) || typed == "0.00917431"
+        let shown = format_fx_edit_value(r.0, r.1)
+        let back = parse_fx_rate(shown)?
+        if fx_display_inverted(r.0, r.1) {
+            // Shown as 1 USD = N: the way back flips again and stays within a millionth.
+            let a = r.0.to_f64() / r.1.to_f64()
+            let b = back.1.to_f64() / back.0.to_f64()
+            assert std.f64.abs(a - b) / a < 0.000001
+        } else {
+            assert back.0 * r.1 == r.0 * back.1
+        }
+    }
+    assert format_fx_edit_value(1i64, 109i64) == "109.00"
+    for bad in ["0", "-1", "", "1/0", "abc"] {
+        let r = try parse_fx_rate(bad)
+        assert r.is_err()
+    }
+}
+
+test "large rates are grouped like amounts" {
+    assert format_fx_pair("BTC", "USD", 95000i64, 1i64) == "1 BTC = 95,000.00 USD"
+    assert format_fx_pair("VND", "USD", 1i64, 25400i64) == "1 USD = 25,400.00 VND"
+}
+
+test "search ignores case outside ASCII too" {
+    assert str_contains_ci("Кафана Код Жике", "кафана")
+    assert str_contains_ci("CAFÉ", "café")
+    assert !str_contains_ci("Кафана", "ресторан")
+}

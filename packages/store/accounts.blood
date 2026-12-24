@@ -1,0 +1,319 @@
+namespace bm.store
+
+// ---- Accounts, categories, and the selectors that find them ----
+
+@derive(sql.Row)
+priv struct AccountRow {
+    pub id: i64
+    pub name: str
+    pub account_type: str
+    pub currency: str
+    pub exponent: i64
+    pub symbol: str
+    pub institution: str
+    pub last4: str
+    pub archived_at: Option<i64>
+    pub ledger_balance_minor: i64
+    pub last_reconciled_at: str
+}
+
+@derive(sql.Row)
+priv struct CategoryRow {
+    pub id: i64
+    pub name: str
+    pub kind: str
+    pub group_name: str
+    pub account_id: i64
+    pub archived_at: Option<i64>
+}
+
+/// Asset and liability accounts with their balance on `as_of` (today when `None`). Later-dated
+/// entries don't count. Balances are natural: a liability is positive when money is owed.
+/// Base amounts use the rate in force on that date.
+pub fn list_accounts(include_archived: bool, as_of_opt: Option<str>) -> Vec<bm.core.AccountInfo> needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let as_of = match as_of_opt {
+        .Some(d) => bm.core.validate_date(d)?
+        .None => today_iso()
+    }
+    let rows = db_query_as<AccountRow>(
+        """
+SELECT a.id, a.name, a.account_type, a.currency, c.exponent, c.symbol, a.institution, a.last4, a.archived_at,
+       COALESCE((SELECT SUM(p.amount_minor) FROM postings p JOIN transactions t ON t.id = p.transaction_id WHERE p.account_id = a.id AND t.date <= ?), 0) AS ledger_balance_minor,
+       COALESCE((SELECT MAX(s.as_of) FROM balance_snapshots s WHERE s.account_id = a.id AND s.source = 'statement' AND s.as_of <= ?), '') AS last_reconciled_at
+FROM accounts a
+JOIN currencies c ON c.code = a.currency
+WHERE a.account_type IN ('asset', 'liability')
+  AND (? = 1 OR a.archived_at IS NULL)
+ORDER BY CASE WHEN a.account_type = 'asset' THEN 0 ELSE 1 END, a.name ASC
+""",
+        [sql.text(as_of), sql.text(as_of), sql.int(if include_archived { 1i64 } else { 0i64 })],
+    )?
+    let base = get_base_currency()?
+    let rates: Map<str, (i64, i64)> = Map.new()
+    let out: Vec<bm.core.AccountInfo> = []
+    for r in rows {
+        let natural = if r.account_type == "liability" { -r.ledger_balance_minor } else { r.ledger_balance_minor }
+        let exponent = r.exponent.to_u8()
+        let base_minor = if r.currency == base.code || natural == 0i64 {
+            natural
+        } else {
+            let rate = match rates.lookup(r.currency) {
+                .Some(known) => known
+                .None => {
+                    let found = resolve_fx_to_base(r.currency, as_of)?
+                    rates.insert(r.currency.clone(), found)
+                    found
+                }
+            }
+            bm.core.convert_minor(natural, exponent, base.exponent, rate.0, rate.1)?
+        }
+        out.push(bm.core.AccountInfo {
+            id: r.id,
+            name: r.name.clone(),
+            account_type: r.account_type.clone(),
+            currency: r.currency.clone(),
+            exponent,
+            symbol: r.symbol.clone(),
+            institution: r.institution.clone(),
+            last4: r.last4.clone(),
+            archived: r.archived_at.is_some(),
+            balance_minor: natural,
+            base_balance_minor: base_minor,
+            last_reconciled_at: r.last_reconciled_at.clone(),
+        })
+    }
+    out
+}
+
+pub fn get_account_by_id(id: i64) -> bm.core.AccountInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    for a in list_accounts(true, .None)? {
+        if a.id == id { return a.clone() }
+    }
+    fail bm.core.Error.AccountNotFound { selector: "id:$id" }
+}
+
+/// The ID in an explicit `id:12` selector.
+priv fn explicit_id(selector: str) -> Option<i64> {
+    if !selector.starts_with("id:") { return .None }
+    let parsed: Option<i64> = try { std.num.parse_i64(selector[3u64..selector.len()].trim())? }
+    parsed
+}
+
+/// Find one account by `id:12`, by its exact name, bare ID or last four digits (refused as
+/// ambiguous when those point at different accounts), or by a unique part of an active name.
+pub fn resolve_account(selector: str) -> bm.core.AccountInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let s = selector.trim()
+    if s.is_empty() { fail bm.core.Error.InvalidInput { detail: "Choose an account." } }
+    if explicit_id(s) is .Some(id) { return get_account_by_id(id)? }
+    let all = list_accounts(true, .None)?
+
+    // Names that differ only in letter case can exist in older ledgers; spelling settles those.
+    for a in all {
+        if a.name == s && (std.num.parse_i64(s) ?? 0i64) == 0i64 { return a.clone() }
+    }
+    let low = bm.core.str_to_lower(s)
+    let bare_id = std.num.parse_i64(s) ?? 0i64
+    let exact: Vec<bm.core.AccountInfo> = []
+    let partial: Vec<bm.core.AccountInfo> = []
+    for a in all {
+        let name_low = bm.core.str_to_lower(a.name)
+        if name_low == low || a.last4 == s || (bare_id > 0i64 && a.id == bare_id) {
+            exact.push(a.clone())
+        } else if !a.archived && name_low.contains(low) {
+            partial.push(a.clone())
+        }
+    }
+    let found = if exact.is_empty() { partial } else { exact }
+    if found.is_empty() { fail bm.core.Error.AccountNotFound { selector: s } }
+    if found.len() == 1u64 { return found[0].clone() }
+    let names = ""
+    for a in found {
+        if !names.is_empty() { names.push(", ") }
+        names.push("${a.name} (id:${a.id})")
+    }
+    fail bm.core.Error.AmbiguousSelector { kind: "account", selector: s, candidates: names }
+}
+
+/// Fails with `DuplicateName` when `name` matches one of `taken`, ignoring letter case.
+priv fn refuse_duplicate(kind: str, name: str, taken: Vec<str>) fails { bm.core.Error } {
+    let low = bm.core.str_to_lower(name)
+    for t in taken {
+        if bm.core.str_to_lower(t) == low {
+            fail bm.core.Error.DuplicateName { kind: kind.clone(), name: t.clone() }
+        }
+    }
+}
+
+pub fn add_account(
+    name: str,
+    account_type_raw: str,
+    currency_code: str,
+    institution: str,
+    last4: str,
+    opening_natural_minor: i64,
+    date_raw: str,
+    actor: str,
+) -> bm.core.AccountInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let n = name.trim()
+    if n.is_empty() { fail bm.core.Error.InvalidInput { detail: "Enter a name for the account." } }
+    let atype = match bm.core.AccountType.parse(account_type_raw)? {
+        .Asset => "asset"
+        .Liability => "liability"
+        _ => fail bm.core.Error.InvalidAccountType { raw: account_type_raw.clone() }
+    }
+    let base = get_base_currency()?
+    let cur = if currency_code.trim().is_empty() { base.clone() } else { get_currency(currency_code)? }
+    let date = date_or_today(date_raw)?
+    let ts = now_ms()
+    let ledger_amt = if atype == "liability" { -opening_natural_minor } else { opening_natural_minor }
+
+    let new_id = write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            let taken: Vec<str> = []
+            for a in list_accounts(true, .None)? { taken.push(a.name.clone()) }
+            refuse_duplicate("account", n, taken)?
+            let acct_id = db_scalar<i64>(
+                "INSERT INTO accounts(name, account_type, currency, institution, last4, created_at) VALUES(?, ?, ?, ?, ?, ?) RETURNING id",
+                [sql.text(n), sql.text(atype), sql.text(cur.code), sql.text(institution.trim()), sql.text(last4.trim()), sql.int(ts)],
+            )?
+            if ledger_amt != 0i64 {
+                let base_amt = non_zero_base(ledger_amt, cur.code, cur.exponent, date)?
+                let tx_id = insert_tx(TxDraft {
+                    kind: "opening",
+                    date: date.clone(),
+                    payee: "Opening Balance",
+                    note: "",
+                    source: "opening_balance",
+                    actor: non_blank(actor, "cli"),
+                    idempotency_key: "",
+                    reverses_id: .None,
+                })?
+                insert_leg(tx_id, 1i64, acct_id, cur.code, ledger_amt, base_amt, .None)?
+                insert_leg(tx_id, 2i64, system_account_id("opening")?, base.code, -base_amt, -base_amt, .None)?
+                let _ = db_exec(
+                    "INSERT INTO balance_snapshots(account_id, currency, balance_minor, as_of, as_of_tx_id, adjustment_tx_id, source, note, recorded_at) VALUES(?, ?, ?, ?, ?, ?, 'opening', 'Opening balance', ?)",
+                    [sql.int(acct_id), sql.text(cur.code), sql.int(ledger_amt), sql.text(date), sql.int(tx_id), sql.int(tx_id), sql.int(ts)],
+                )?
+            }
+            bump_rev()?
+            acct_id
+        }
+    }?
+    get_account_by_id(new_id)?
+}
+
+pub fn set_account_archived(selector: str, archived: bool) -> bm.core.AccountInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let acct = resolve_account(selector)?
+    if acct.archived == archived { return acct }
+    let ts = now_ms()
+    write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            let at = if archived { sql.int(ts) } else { sql.null() }
+            let _ = db_exec("UPDATE accounts SET archived_at = ? WHERE id = ?", [at, sql.int(acct.id)])?
+            bump_rev()?
+        }
+    }?
+    get_account_by_id(acct.id)?
+}
+
+// ---- Categories ----
+
+/// "expense" or "income"; anything else is refused.
+priv fn category_kind(raw: str) -> str fails { bm.core.Error } {
+    let k = raw.trim()
+    if k != "expense" && k != "income" { fail bm.core.Error.InvalidCategoryKind { raw: k } }
+    k
+}
+
+priv fn category_account_name(name: str, kind: str) -> str {
+    if kind == "income" { "Income:$name" } else { "Expense:$name" }
+}
+
+/// Categories of `kind_filter` ("expense" or "income"), or of both kinds when it is blank.
+pub fn list_categories(kind_filter: str, include_archived: bool) -> Vec<bm.core.CategoryInfo> needs { sql.Db } fails { bm.core.Error } {
+    let kf = if kind_filter.trim().is_empty() { "" } else { category_kind(kind_filter)? }
+    let rows = db_query_as<CategoryRow>(
+        """
+SELECT id, name, kind, group_name, account_id, archived_at
+FROM categories
+WHERE (? = '' OR kind = ?)
+  AND (? = 1 OR archived_at IS NULL)
+ORDER BY kind ASC, group_name ASC, name ASC
+""",
+        [sql.text(kf), sql.text(kf), sql.int(if include_archived { 1i64 } else { 0i64 })],
+    )?
+    let out: Vec<bm.core.CategoryInfo> = []
+    for r in rows {
+        out.push(bm.core.CategoryInfo {
+            id: r.id,
+            name: r.name.clone(),
+            kind: r.kind.clone(),
+            group_name: r.group_name.clone(),
+            account_id: r.account_id,
+            archived: r.archived_at.is_some(),
+        })
+    }
+    out
+}
+
+pub fn add_category(name: str, kind_raw: str, group_name: str) -> bm.core.CategoryInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let n = name.trim()
+    if n.is_empty() { fail bm.core.Error.InvalidInput { detail: "Enter a name for the category." } }
+    let k = category_kind(kind_raw)?
+    let base = get_base_currency()?
+    let grp = non_blank(group_name, "Other")
+    let ts = now_ms()
+    let ids = write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            let taken: Vec<str> = []
+            for c in list_categories(k, true)? { taken.push(c.name.clone()) }
+            refuse_duplicate("category", n, taken)?
+            let acct_id = db_scalar<i64>(
+                "INSERT INTO accounts(name, account_type, currency, created_at) VALUES(?, ?, ?, ?) RETURNING id",
+                [sql.text(category_account_name(n, k)), sql.text(k), sql.text(base.code), sql.int(ts)],
+            )?
+            let cat_id = db_scalar<i64>(
+                "INSERT INTO categories(name, kind, group_name, account_id) VALUES(?, ?, ?, ?) RETURNING id",
+                [sql.text(n), sql.text(k), sql.text(grp), sql.int(acct_id)],
+            )?
+            bump_rev()?
+            (cat_id, acct_id)
+        }
+    }?
+    bm.core.CategoryInfo { id: ids.0, name: n, kind: k, group_name: grp, account_id: ids.1, archived: false }
+}
+
+/// Find one category of `expected_kind` by `id:12`, exact name, bare ID, or unique part of a name.
+pub fn resolve_category(selector: str, expected_kind: str) -> bm.core.CategoryInfo needs { sql.Db } fails { bm.core.Error } {
+    let s = selector.trim()
+    if s.is_empty() { fail bm.core.Error.InvalidInput { detail: "Choose a category." } }
+    let all = list_categories(expected_kind, true)?
+    if explicit_id(s) is .Some(id) {
+        for c in all {
+            if c.id == id { return c.clone() }
+        }
+        fail bm.core.Error.CategoryNotFound { selector: s }
+    }
+    let low = bm.core.str_to_lower(s)
+    let bare_id = std.num.parse_i64(s) ?? 0i64
+    let exact: Vec<bm.core.CategoryInfo> = []
+    let partial: Vec<bm.core.CategoryInfo> = []
+    for c in all {
+        let name_low = bm.core.str_to_lower(c.name)
+        if name_low == low || (bare_id > 0i64 && c.id == bare_id) {
+            exact.push(c.clone())
+        } else if !c.archived && name_low.contains(low) {
+            partial.push(c.clone())
+        }
+    }
+    let found = if exact.is_empty() { partial } else { exact }
+    if found.is_empty() { fail bm.core.Error.CategoryNotFound { selector: s } }
+    if found.len() == 1u64 { return found[0].clone() }
+    let names = ""
+    for c in found {
+        if c.name == s && bare_id == 0i64 { return c.clone() }
+        if !names.is_empty() { names.push(", ") }
+        names.push("${c.name} (id:${c.id})")
+    }
+    fail bm.core.Error.AmbiguousSelector { kind: "category", selector: s, candidates: names }
+}

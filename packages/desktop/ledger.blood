@@ -1,0 +1,77 @@
+/// Ledger: search, filters, every entry, and voiding with a second click to confirm.
+namespace bm.desktop
+
+/// "36 entries · Nov 25 – Dec 24"; the dates are left out when the custom fields already show them.
+priv fn ledger_count_text(s: State, range: DateRange) -> str {
+    let n = s.rows.len()
+    let out = if s.rows_more { "First $n entries" } else if n == 1u64 { "1 entry" } else { "$n entries" }
+    if s.filter_preset != .Custom && !range.from.is_empty() {
+        out.push(" · ${bm.present.short_date_label(range.from)} – ${bm.present.short_date_label(range.to)}")
+    }
+    out
+}
+
+priv fn draw_ledger_filters(s: State, p: Palette, mut v: ui.View<Msg>) {
+    v.row("fbar", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        draw_input(p, mut v, "search", "Search payee, note, category, account...", s.search, .Search, 30.0, .None)
+        ui.kit.segments(mut v, "kind", ["All", "Spend", "Income", "Transfer", "Adjust"], s.filter_kind_ix, 330.0, .Dark, |ix| Msg.FilterKind { ix })
+    }
+
+    let range = ledger_range(s)
+    v.row("dbar", ui.Box { gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        ui.kit.segments(mut v, "dates", ["All", "Month", "30d", "90d", "Custom"], date_preset_ix(s.filter_preset), 330.0, .Dark, |ix| Msg.FilterDatePreset { ix })
+        draw_txt(mut v, "cnt", ledger_count_text(s, range), 11.5, ui.FACE_TABULAR_MONO, p.faint, .Right, .Hug)
+    }
+
+    if s.filter_preset == .Custom {
+        v.row("custom", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+            draw_txt(mut v, "fl", "From", 12.0, ui.FACE_MEDIUM, p.quiet, .Left, .Hug)
+            v.col("from", ui.Box { w: .Fixed { pt: 132.0 } }) { mut v => draw_input(p, mut v, "in", "YYYY-MM-DD", s.filter_from, .FilterFrom, 30.0, .None) }
+            draw_txt(mut v, "tl", "To", 12.0, ui.FACE_MEDIUM, p.quiet, .Left, .Hug)
+            v.col("to", ui.Box { w: .Fixed { pt: 132.0 } }) { mut v => draw_input(p, mut v, "in", "YYYY-MM-DD", s.filter_to, .FilterTo, 30.0, .None) }
+        }
+        if !range.problem.is_empty() { draw_txt(mut v, "why", range.problem, 12.0, ui.FACE_REGULAR, p.warn, .Left, .Fill) }
+    }
+}
+
+priv fn draw_ledger(s: State, p: Palette, mut v: ui.View<Msg>) {
+    draw_page_header(p, mut v, "Ledger") { mut v =>
+        if has_filters(s) { btn(p, mut v, "clr", .Ghost, "Clear filters", Msg.ClearFilters) }
+        sym_btn(p, mut v, "entry", .Primary, "plus", "New entry", false, Msg.QuickOpen)
+    }
+
+    if s.filter_account_id > 0i64 {
+        let name = "account #${s.filter_account_id}"
+        for a in s.data.accounts {
+            if a.id == s.filter_account_id { name = a.name.clone() }
+        }
+        v.row("chip_row", ui.Box { align: .Center }) { mut v =>
+            sym_btn(p, mut v, "chip", .Subtle, "xmark", "Only $name", true, Msg.FilterAccount { account_id: 0i64 })
+        }
+    }
+    draw_ledger_filters(s, p, mut v)
+
+    v.col("rows", card_box(p, mut v)) { mut v =>
+        if s.rows.is_empty() {
+            draw_empty(p, mut v, "magnifyingglass", if has_filters(s) { "Nothing matches these filters." } else { "No entries yet. Press ⌘N to record a spend or income." })
+        }
+        for i in 0u64..s.rows.len() {
+            if i > 0u64 { draw_hairline(p, mut v, "div_$i") }
+            let tx = s.rows[i]
+            v.row("t_${tx.id}", row_box(p, mut v, true)) { mut v =>
+                draw_tx_cells(p, mut v, tx)
+                if s.pending_void == tx.id {
+                    btn(p, mut v, "yes", .Primary, "Void entry", Msg.VoidConfirm { tx_id: tx.id })
+                    btn(p, mut v, "no", .Ghost, "Keep", Msg.VoidCancel)
+                } else {
+                    btn(p, mut v, "void", .Ghost, "Void", Msg.VoidAsk { tx_id: tx.id })
+                }
+            }
+        }
+    }
+    if s.rows_more {
+        v.row("more_row", ui.Box { justify: .Center, pad: ui.Insets.xy(0.0, 4.0) }) { mut v =>
+            btn(p, mut v, "more", .Subtle, "Show more", Msg.ShowMore)
+        }
+    }
+}

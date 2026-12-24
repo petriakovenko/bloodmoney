@@ -1,0 +1,73 @@
+/// BloodMoney for the desktop: opens the ledger and runs the window.
+namespace bm.desktop
+
+priv fn shell_spec(mut sh: ui.app.Shell<Win, Msg>, w: f32, h: f32) {
+    sh.window_with(
+        .Main,
+        "BloodMoney",
+        ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.app.Size.new(w, h),
+                min: .Some(ui.app.Size.new(900.0, 600.0)),
+                toolbar: .Unified { sidebar_w: SIDEBAR_W },
+            },
+            theme: .Dark,
+        },
+    )
+    sh.on_close(Msg.Quit)
+    sh.every("db-sync", std.time.millis(1500i64), Msg.SyncTick)
+}
+
+priv fn run_window(mut state: State) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.WindowHost, ui.desktop.Host } {
+    let r = ui.app.Runner.open<Win, Msg>()
+    defer r.close()
+    while r.next(
+        mut state,
+        |_s, mut sh| shell_spec(mut sh, 1120.0, 740.0),
+        draw,
+        |mut st, move msg, mut cmds| handle_update(mut st, move msg, mut cmds),
+    ) {
+        if state.pending_copy is .Some(txt) {
+            let copied = txt.clone()
+            state.pending_copy = .None
+            let _ = r.with_window(.Main, |mut w| {
+                let _ = w.clipboard_write(copied)
+            })
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let db_path = bm.core.ledger_path(std.sys.Env.var("BLOODMONEY_DB"), std.sys.Env.var("HOME"))
+    // SQLite creates the file but not the folder it lives in.
+    let folder = std.path.parent(db_path) ?? ""
+    if !folder.is_empty() {
+        try { std.sys.Fs.make_dir_all(folder)? } catch {
+            e => std.sys.Stdio.eprintln("BloodMoney can't create $folder: $e")
+        }
+    }
+    try {
+        provide { sql.sqlite.Open(db_path, .{}), ui.WindowHost, ui.desktop.Host.Live } {
+            let state = try {
+                bm.store.ensure_durability()?
+                load_state(db_path)?
+            } catch {
+                e => {
+                    std.sys.Stdio.eprintln("BloodMoney can't open $db_path: ${bm.core.format_error(e)}")
+                    return 1u8
+                }
+            }
+            let args = std.os.args()
+            if args.len() == 2u64 && args[0] == "--e2e-screenshots" {
+                return run_e2e_screenshots(args[1], mut state)
+            }
+            run_window(mut state)
+            0u8
+        }
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("BloodMoney can't open $db_path: $e")
+            1u8
+        }
+    }
+}

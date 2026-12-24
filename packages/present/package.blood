@@ -1,0 +1,7 @@
+Package {
+    name: "bm.present"
+    caps: []
+    deps: [
+        Dep { name: "bm.core", source: .Path { path: "../core" }, caps: [] }
+    ]
+}

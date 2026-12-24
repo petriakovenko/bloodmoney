@@ -1,0 +1,93 @@
+namespace bm.cli
+
+test "cli end-to-end: init, account, spend, income, balance set, report" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bm-cli")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let db = std.path.join(tmp.path(), "ledger.sqlite")
+
+        // Reading before init returns exit 3
+        assert run_cli(["--db", db.clone(), "status", "--json"]) == 3u8
+
+        assert run_cli(["--db", db.clone(), "init", "--currency", "USD", "--name", "Smoke"]) == 0u8
+        assert run_cli(["--db", db.clone(), "accounts", "add", "Chase Checking", "--type", "asset", "--currency", "USD", "--opening", "1000.00"]) == 0u8
+        assert run_cli(["--db", db.clone(), "accounts", "add", "Revolut EUR", "--type", "asset", "--currency", "EUR", "--opening", "500.00"]) == 0u8
+        assert run_cli(["--db", db.clone(), "spend", "--account", "Chase Checking", "--category", "Groceries", "--amount", "42.50", "--payee", "Trader Joe's"]) == 0u8
+        assert run_cli(["--db", db.clone(), "income", "--account", "Chase Checking", "--category", "Salary", "--amount", "2000.00", "--payee", "Acme"]) == 0u8
+
+        // balance set without --yes returns exit 4 (confirmation required)
+        assert run_cli(["--db", db.clone(), "balance", "set", "--account", "Chase Checking", "--to", "2900.00", "--json"]) == 4u8
+        // dry-run returns exit 0
+        assert run_cli(["--db", db.clone(), "balance", "set", "--account", "Chase Checking", "--to", "2900.00", "--dry-run", "--json"]) == 0u8
+        // with --yes returns exit 0
+        assert run_cli(["--db", db.clone(), "balance", "set", "--account", "Chase Checking", "--to", "2900.00", "--yes", "--json"]) == 0u8
+
+        assert run_cli(["--db", db.clone(), "balances", "--json"]) == 0u8
+        assert run_cli(["--db", db.clone(), "report", "cashflow", "--json"]) == 0u8
+        assert run_cli(["--db", db.clone(), "report", "category", "--kind", "expense", "--json"]) == 0u8
+    }
+}
+
+/// The message a bad command line is refused with; "" when it is accepted.
+priv fn complaint(line: str) -> str {
+    match parse_args(line.split(" ")) {
+        .Bad { message, .. } => message
+        _ => ""
+    }
+}
+
+test "a mistyped command line is refused and explained" {
+    assert complaint("spend --account Main --amount 5 --curency RSD").contains("Did you mean --currency?")
+    assert complaint("spend --amount 5").contains("Missing --account")
+    assert complaint("spend --account Main --amount").contains("--amount needs a value")
+    assert complaint("spend --account Main --amount 5 --amount 6").contains("given twice")
+    assert complaint("accounts add Chase Checking").contains("Quote names")
+    assert complaint("tx show").contains("Missing ID")
+    assert complaint("accouts").contains("Did you mean")
+    assert complaint("tx foo").contains("tx list")
+    assert complaint("fx list --yes").contains("no option --yes")
+
+    assert complaint("tx add spend --account=Main --amount=-5").is_empty()
+    assert complaint("accounts").is_empty()
+    assert parse_args(["tx", "list", "--help"]) is .Help { text } && text.contains("--kind")
+}
+
+test "every command in help can ask for its own help" {
+    for c in commands() {
+        let words = c.1.split(" ")
+        let args: Vec<str> = []
+        for w in words {
+            if w.starts_with("[") || w.starts_with("--") { break }
+            args.push(w.clone())
+        }
+        args.push("--help")
+        assert parse_args(args) is .Help { text } && text.contains(c.1)
+    }
+}
+
+priv fn run_line(db: str, line: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args: Vec<str> = ["--db", db.clone()]
+    for w in line.split(" ") { args.push(w.clone()) }
+    run_cli(args)
+}
+
+test "names, ids and a second init" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("bm-cli-ids")?
+        defer std.r#test.TempDir.close(move tmp)?
+        let db = std.path.join(tmp.path(), "ledger.sqlite")
+        assert run_line(db, "init --currency USD") == 0u8
+        assert run_line(db, "accounts add Checking --opening 100") == 0u8
+        assert run_line(db, "accounts add Checkers --opening 100") == 0u8
+
+        // Part of two names is ambiguous, an unknown ID is not a guess at a name.
+        assert run_line(db, "spend --account Check --amount 5") == 5u8
+        assert run_line(db, "spend --account id:999999 --amount 5") == 1u8
+        assert run_line(db, "spend --account Checking --amount 5") == 0u8
+
+        // Opening the same ledger again is fine; changing its base currency is not.
+        assert run_line(db, "init") == 0u8
+        assert run_line(db, "init --currency EUR") == 1u8
+        assert run_line(db, "balances --as-of 2026-13-01") != 0u8
+    }
+}

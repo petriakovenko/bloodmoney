@@ -1,0 +1,487 @@
+/// Everything the desktop app remembers, and how it is loaded from the ledger.
+namespace bm.desktop
+
+@derive(Copy, Eq)
+pub enum Win {
+    Main
+}
+
+@derive(Copy, Eq)
+pub enum ChartMode {
+    NetWorth
+    Cashflow
+}
+
+@derive(Copy, Eq)
+pub enum DatePreset {
+    All
+    ThisMonth
+    Last30
+    Last90
+    Custom
+}
+
+@derive(Copy, Eq)
+pub enum Screen {
+    Overview
+    Ledger
+    Balances
+    Currencies
+    Agent
+}
+
+/// The one sheet that can be open over the window.
+@derive(Copy, Eq)
+pub enum Modal {
+    None
+    Quick
+    Account
+    Currency
+}
+
+/// The one dropdown that can be open.
+@derive(Copy, Eq)
+pub enum Pick {
+    None
+    QuickAccount
+    QuickToAccount
+    QuickCategory
+    QuickCurrency
+    AccountCurrency
+    BalanceAccount
+}
+
+@derive(Copy, Eq)
+pub enum QuickKind {
+    Spend
+    Income
+    Transfer
+    Balance
+}
+
+/// Every text field in the app.
+@derive(Copy, Eq)
+pub enum Field {
+    Search
+    FilterFrom
+    FilterTo
+    QuickAmount
+    QuickReceived
+    QuickDate
+    QuickPayee
+    QuickNote
+    QuickNewCategory
+    AccountName
+    AccountOpening
+    AccountInstitution
+    BalanceTarget
+    BalanceDate
+    BalanceNote
+    FxRate
+    CurrencyCode
+    CurrencyName
+    CurrencySymbol
+    CurrencyRate
+}
+
+@derive(Copy, Eq)
+pub enum SkillState {
+    Missing
+    Outdated
+    Current
+}
+
+pub enum Msg {
+    Quit
+    SyncTick
+    RefreshNow
+    Go { screen: Screen }
+    Edit { field: Field, change: ui.FieldChange }
+    CloseModal
+    TogglePick { pick: Pick }
+    ClosePick
+    PickId { pick: Pick, id: i64 }
+    PickCode { pick: Pick, code: str }
+    ToastClose
+    ToastExpire { seq: u64 }
+
+    SetChartMode { ix: u64 }
+    ChartHover { ix: Option<u64> }
+
+    FilterAccount { account_id: i64 }
+    FilterKind { ix: u64 }
+    FilterDatePreset { ix: u64 }
+    ClearFilters
+    ShowMore
+    VoidAsk { tx_id: i64 }
+    VoidCancel
+    VoidConfirm { tx_id: i64 }
+
+    QuickOpen
+    QuickOpenBalance { account_id: i64 }
+    QuickSetKind { ix: u64 }
+    QuickAddCategory
+    QuickSubmit
+
+    AccountOpen
+    AccountType { ix: u64 }
+    AccountSubmit
+
+    BalanceSet
+    BalanceReconcile
+
+    FxEditStart { code: str }
+    FxEditCancel
+    FxEditSave
+    CurrencyOpen
+    CurrencyDecimals { ix: u64 }
+    CurrencySubmit
+
+    CopyPrompt { text: str, label: str }
+    RevealDb
+    InstallCli
+    InstallSkill
+}
+
+/// What the ledger currently says; replaced as a whole on every reload.
+pub struct Data {
+    pub rev: i64
+    pub today: str
+    pub overview: bm.present.OverviewVM
+    pub chart: bm.present.ChartVM
+    pub accounts: Vec<bm.core.AccountInfo>
+    pub expense_cats: Vec<bm.core.CategoryInfo>
+    pub income_cats: Vec<bm.core.CategoryInfo>
+    pub currencies: Vec<bm.core.Currency>
+    pub fx_rates: Vec<bm.core.FxRateInfo>
+}
+
+pub struct Toast {
+    pub text: str
+    pub ok: bool
+    pub seq: u64
+}
+
+/// A short line under a form: what will happen, or why it can't.
+pub struct Hint {
+    pub text: str
+    pub ok: bool
+}
+
+pub struct State {
+    pub db_path: str
+    pub data: Data
+    pub screen: Screen = .Overview
+    pub modal: Modal = .None
+    pub pick: Pick = .None
+    pub sync_ok: bool = true
+    pub toast: Option<Toast> = .None
+    pub toast_seq: u64 = 0u64
+    /// Text waiting for the window, which owns the clipboard.
+    pub pending_copy: Option<str> = .None
+
+    pub chart_mode: ChartMode = .NetWorth
+    pub chart_hover_ix: Option<u64> = .None
+
+    pub rows: Vec<bm.present.TxRowVM> = []
+    pub rows_limit: i64 = 250i64
+    /// The ledger has more matching entries than `rows` shows.
+    pub rows_more: bool = false
+    pub filter_account_id: i64 = 0i64
+    pub filter_kind_ix: u64 = 0u64
+    pub filter_preset: DatePreset = .All
+    pub filter_from: ui.TextField = ui.TextField {}
+    pub filter_to: ui.TextField = ui.TextField {}
+    pub search: ui.TextField = ui.TextField {}
+    pub pending_void: i64 = 0i64
+
+    /// Chosen accounts and categories by ID; 0 or an ID that is gone means the first one.
+    pub quick_kind: QuickKind = .Spend
+    pub quick_account_id: i64 = 0i64
+    pub quick_to_id: i64 = 0i64
+    pub quick_expense_cat_id: i64 = 0i64
+    pub quick_income_cat_id: i64 = 0i64
+    /// Currency the amount is typed in; blank follows the account.
+    pub quick_currency: str = ""
+    pub quick_amount: ui.TextField = ui.TextField {}
+    pub quick_received: ui.TextField = ui.TextField {}
+    pub quick_date: ui.TextField = ui.TextField {}
+    pub quick_payee: ui.TextField = ui.TextField {}
+    pub quick_note: ui.TextField = ui.TextField {}
+    pub quick_new_cat: ui.TextField = ui.TextField {}
+    pub quick_new_cat_error: str = ""
+    pub quick_hint: Option<Hint> = .None
+
+    pub account_type_ix: u64 = 0u64
+    pub account_currency: str = ""
+    pub account_name: ui.TextField = ui.TextField {}
+    pub account_opening: ui.TextField = ui.TextField {}
+    pub account_institution: ui.TextField = ui.TextField {}
+
+    pub currency_decimals_ix: u64 = 0u64
+    pub currency_code: ui.TextField = ui.TextField {}
+    pub currency_name: ui.TextField = ui.TextField {}
+    pub currency_symbol: ui.TextField = ui.TextField {}
+    pub currency_rate: ui.TextField = ui.TextField {}
+    /// Why the open sheet could not be saved.
+    pub modal_error: str = ""
+
+    pub balance_account_id: i64 = 0i64
+    pub balance_target: ui.TextField = ui.TextField {}
+    pub balance_date: ui.TextField = ui.TextField {}
+    pub balance_note: ui.TextField = ui.TextField {}
+    pub balance_result: Option<Hint> = .None
+
+    pub fx_code: str = ""
+    pub fx_inverted: bool = false
+    pub fx_prefill: str = ""
+    pub fx_rate: ui.TextField = ui.TextField {}
+    pub fx_error: str = ""
+
+    pub cli_linked: bool = false
+    pub cli_path: str = ""
+    pub skill_state: SkillState = .Missing
+    pub skill_path: str = ""
+    /// The same places as people read them, with "~" for the home folder.
+    pub cli_label: str = ""
+    pub skill_label: str = ""
+    pub db_label: str = ""
+}
+
+// ---- Lookups ----
+
+priv fn account_or_first(s: State, id: i64) -> Option<bm.core.AccountInfo> {
+    for a in s.data.accounts {
+        if a.id == id { return .Some(a.clone()) }
+    }
+    s.data.accounts.get_cloned(0u64)
+}
+
+priv fn quick_account(s: State) -> Option<bm.core.AccountInfo> {
+    account_or_first(s, s.quick_account_id)
+}
+
+/// Where a transfer goes: the chosen account, else the first one that isn't the source.
+priv fn quick_to_account(s: State) -> Option<bm.core.AccountInfo> {
+    let from_id = match quick_account(s) {
+        .Some(a) => a.id
+        .None => return .None
+    }
+    let fallback: Option<bm.core.AccountInfo> = .None
+    for a in s.data.accounts {
+        if a.id == from_id { continue }
+        if a.id == s.quick_to_id { return .Some(a.clone()) }
+        if fallback.is_none() { fallback = .Some(a.clone()) }
+    }
+    fallback
+}
+
+priv fn quick_categories(s: State) -> Vec<bm.core.CategoryInfo> {
+    if s.quick_kind == .Income { s.data.income_cats.clone() } else { s.data.expense_cats.clone() }
+}
+
+priv fn quick_category(s: State) -> Option<bm.core.CategoryInfo> {
+    let want = if s.quick_kind == .Income { s.quick_income_cat_id } else { s.quick_expense_cat_id }
+    let cats = quick_categories(s)
+    for c in cats {
+        if c.id == want { return .Some(c.clone()) }
+    }
+    cats.get_cloned(0u64)
+}
+
+priv fn find_currency(s: State, code: str) -> Option<bm.core.Currency> {
+    for c in s.data.currencies {
+        if c.code == code { return .Some(c.clone()) }
+    }
+    .None
+}
+
+/// Currency of the amount being typed. Transfers and balances are always in the account's own.
+priv fn quick_entry_currency(s: State, acct: bm.core.AccountInfo) -> bm.core.Currency {
+    let own_choice = (s.quick_kind == .Spend || s.quick_kind == .Income) && !s.quick_currency.is_empty()
+    let code = if own_choice { s.quick_currency.clone() } else { acct.currency.clone() }
+    match find_currency(s, code) {
+        .Some(c) => c
+        .None => bm.core.Currency { code: acct.currency.clone(), exponent: acct.exponent, kind: "fiat", name: acct.currency.clone(), symbol: acct.symbol.clone() }
+    }
+}
+
+priv fn find_fx(s: State, code: str) -> Option<bm.core.FxRateInfo> {
+    for r in s.data.fx_rates {
+        if r.quote_currency == code { return .Some(r.clone()) }
+    }
+    .None
+}
+
+priv fn account_balance_text(a: bm.core.AccountInfo) -> str {
+    bm.core.format_money(a.balance_minor, a.currency, a.exponent, a.symbol)
+}
+
+// ---- Ledger filters ----
+
+priv fn kind_filter_str(ix: u64) -> str {
+    if ix == 1u64 { "spend" }
+    else if ix == 2u64 { "income" }
+    else if ix == 3u64 { "transfer" }
+    else if ix == 4u64 { "adjustment" }
+    else { "" }
+}
+
+priv fn date_preset_ix(p: DatePreset) -> u64 {
+    match p {
+        .All => 0u64
+        .ThisMonth => 1u64
+        .Last30 => 2u64
+        .Last90 => 3u64
+        .Custom => 4u64
+    }
+}
+
+priv fn date_preset_from_ix(ix: u64) -> DatePreset {
+    if ix == 1u64 { .ThisMonth }
+    else if ix == 2u64 { .Last30 }
+    else if ix == 3u64 { .Last90 }
+    else if ix == 4u64 { .Custom }
+    else { .All }
+}
+
+priv fn has_filters(s: State) -> bool {
+    s.filter_account_id > 0i64 || s.filter_kind_ix > 0u64 || s.filter_preset != .All || !s.search.value.trim().is_empty()
+}
+
+/// Dates the ledger list is limited to; blank means open-ended. `problem` says why a typed date
+/// is not applied.
+pub struct DateRange {
+    pub from: str
+    pub to: str
+    pub problem: str
+}
+
+priv fn is_date(raw: str) -> bool {
+    let ok: Option<str> = try { bm.core.validate_date(raw)? }
+    ok.is_some()
+}
+
+priv fn days_back(today: str, days: i64) -> str {
+    let d: Option<std.time.Date> = try { std.time.parse_date(today)? }
+    match d {
+        .Some(day) => std.time.format_date(std.time.add_days(day, -days))
+        .None => ""
+    }
+}
+
+priv fn ledger_range(s: State) -> DateRange {
+    let today = s.data.today.clone()
+    match s.filter_preset {
+        .All => DateRange { from: "", to: "", problem: "" }
+        .ThisMonth => {
+            let b: Option<(str, str)> = try { bm.core.month_bounds(today)? }
+            match b {
+                .Some(m) => DateRange { from: m.0, to: m.1, problem: "" }
+                .None => DateRange { from: "", to: "", problem: "" }
+            }
+        }
+        .Last30 => DateRange { from: days_back(today, 29i64), to: today, problem: "" }
+        .Last90 => DateRange { from: days_back(today, 89i64), to: today, problem: "" }
+        .Custom => {
+            let from = s.filter_from.value.trim()
+            let to = s.filter_to.value.trim()
+            let from_ok = from.is_empty() || is_date(from)
+            let to_ok = to.is_empty() || is_date(to)
+            if !from_ok || !to_ok {
+                let which = if from_ok { "To" } else { "From" }
+                return DateRange { from: "", to: "", problem: "$which is not a full date yet (YYYY-MM-DD), so all dates are shown." }
+            }
+            if !from.is_empty() && !to.is_empty() && from > to {
+                return DateRange { from: "", to: "", problem: "From is later than To, so all dates are shown." }
+            }
+            DateRange { from, to, problem: "" }
+        }
+    }
+}
+
+// ---- Loading ----
+
+priv fn load_data() -> Data needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let rev = bm.store.get_rev()?
+    let bals = bm.store.get_balances(.None, false)?
+    let cashflow = bm.store.report_cashflow("", "")?
+    let average = bm.store.report_monthly_averages()?
+    let by_category = bm.store.report_category("expense", "", "")?
+    let recent = bm.store.list_transactions(0i64, "", "", "", "", false, 12i64)?
+    let series = bm.store.daily_chart_series(30i64)?
+    Data {
+        rev,
+        today: bm.store.today_iso(),
+        chart: bm.present.build_chart_vm(series, bals.base_currency, bals.base_exponent, bals.base_symbol),
+        overview: bm.present.build_overview_vm(bals, cashflow, average, by_category, recent),
+        accounts: bm.store.list_accounts(false, .None)?,
+        expense_cats: bm.store.list_categories("expense", false)?,
+        income_cats: bm.store.list_categories("income", false)?,
+        currencies: bm.store.list_currencies()?,
+        fx_rates: bm.store.list_latest_fx_rates()?,
+    }
+}
+
+priv fn load_rows(mut s: State) needs { sql.Db } fails { bm.core.Error } {
+    let range = ledger_range(s)
+    let found = bm.store.list_transactions(
+        s.filter_account_id,
+        kind_filter_str(s.filter_kind_ix),
+        s.search.value,
+        range.from,
+        range.to,
+        false,
+        s.rows_limit + 1i64,
+    )?
+    let rows: Vec<bm.present.TxRowVM> = []
+    for t in found {
+        if rows.len().to_i64() >= s.rows_limit { break }
+        rows.push(bm.present.format_tx_row(t))
+    }
+    s.rows_more = found.len().to_i64() > s.rows_limit
+    s.rows = rows
+}
+
+/// Open the ledger, creating or upgrading it as needed, and build the first screen.
+pub fn load_state(db_path: str) -> State needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { bm.core.Error } {
+    bm.store.init_ledger("Personal", "")?
+    let s = State { db_path: db_path.clone(), data: load_data()? }
+    load_rows(mut s)?
+    s.balance_date.set(s.data.today.clone())
+    refresh_agent_status(mut s)
+    s
+}
+
+/// Re-read the ledger. On failure the last good data stays on screen and the sync dot turns red.
+priv fn reload(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std.sys.Clock } {
+    let problem: Option<str> = try {
+        let fresh = load_data()?
+        // The balance form follows the calendar until its date is edited.
+        if s.balance_date.value == s.data.today { s.balance_date.set(fresh.today.clone()) }
+        s.data = fresh
+        load_rows(mut s)?
+        .None
+    } catch {
+        e => .Some(bm.core.format_error(e))
+    }
+    s.sync_ok = problem.is_none()
+    if problem is .Some(why) { show_toast(mut s, mut cmds, why, false) }
+}
+
+priv fn reload_rows(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db } {
+    let problem: Option<str> = try {
+        load_rows(mut s)?
+        .None
+    } catch {
+        e => .Some(bm.core.format_error(e))
+    }
+    if problem is .Some(why) { show_toast(mut s, mut cmds, why, false) }
+}
+
+/// Good news leaves by itself; a problem stays until it is closed.
+priv fn show_toast(mut s: State, mut cmds: ui.Cmds<Msg>, text: str, ok: bool) {
+    s.toast_seq += 1u64
+    s.toast = .Some(Toast { text: text.clone(), ok, seq: s.toast_seq })
+    if ok { cmds.after(std.time.millis(4000i64), Msg.ToastExpire { seq: s.toast_seq }) }
+}

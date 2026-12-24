@@ -1,0 +1,493 @@
+namespace bm.store
+
+// ---- Writing entries ----
+
+priv struct TxDraft {
+    pub kind: str
+    pub date: str
+    pub payee: str
+    pub note: str
+    pub source: str
+    pub actor: str
+    /// Blank when the caller gave none.
+    pub idempotency_key: str
+    pub reverses_id: Option<i64>
+}
+
+priv fn insert_tx(d: TxDraft) -> i64 needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let key = if d.idempotency_key.is_empty() { sql.null() } else { sql.text(d.idempotency_key) }
+    let reverses = match d.reverses_id {
+        .Some(id) => sql.int(id)
+        .None => sql.null()
+    }
+    db_scalar<i64>(
+        "INSERT INTO transactions(kind, status, date, currency, payee, note, source, actor, idempotency_key, reverses_id, recorded_at) VALUES(?, 'posted', ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        [
+            sql.text(d.kind), sql.text(d.date), sql.text(get_base_currency()?.code),
+            sql.text(d.payee), sql.text(d.note), sql.text(d.source), sql.text(d.actor),
+            key, reverses, sql.int(now_ms()),
+        ],
+    )?
+}
+
+/// Add one posting. Ledger signs: money leaving an asset, and debt growing on a liability, are negative.
+priv fn insert_leg(
+    tx_id: i64,
+    line_no: i64,
+    account_id: i64,
+    currency: str,
+    amount_minor: i64,
+    base_minor: i64,
+    category_id: Option<i64>,
+) needs { sql.Db } fails { bm.core.Error } {
+    let cat = match category_id {
+        .Some(id) => sql.int(id)
+        .None => sql.null()
+    }
+    let _ = db_exec(
+        "INSERT INTO postings(transaction_id, line_no, account_id, currency, amount_minor, base_amount_minor, category_id) VALUES(?, ?, ?, ?, ?, ?, ?)",
+        [sql.int(tx_id), sql.int(line_no), sql.int(account_id), sql.text(currency), sql.int(amount_minor), sql.int(base_minor), cat],
+    )?
+}
+
+/// `convert_to_base`, refusing amounts too small to leave a trace in the base currency.
+priv fn non_zero_base(amount_minor: i64, code: str, exponent: u8, date: str) -> i64 needs { sql.Db } fails { bm.core.Error } {
+    let base_amt = convert_to_base(amount_minor, code, exponent, date)?
+    if base_amt == 0i64 {
+        fail bm.core.Error.InvalidInput { detail: "The amount is too small: it rounds to zero in ${get_base_currency()?.code}." }
+    }
+    base_amt
+}
+
+priv fn refuse_archived(a: bm.core.AccountInfo) fails { bm.core.Error } {
+    if a.archived { fail bm.core.Error.AccountArchived { name: a.name.clone() } }
+}
+
+/// The transaction already recorded under `key`. Fails with `IdempotencyConflict` when it is a
+/// different operation (`same` says no), so a reused key can't hide a new entry.
+priv fn find_replay(key: str, same: |bm.core.TxItem| -> bool) -> Option<i64> needs { sql.Db } fails { bm.core.Error } {
+    if key.is_empty() { return .None }
+    match db_scalar_opt<i64>("SELECT id FROM transactions WHERE idempotency_key = ?", [sql.text(key)])? {
+        .None => .None
+        .Some(id) => {
+            if !same(get_transaction(id)?) {
+                fail bm.core.Error.IdempotencyConflict { key: key.clone(), tx_id: id }
+            }
+            .Some(id)
+        }
+    }
+}
+
+/// Spend `entry_minor` of `entry_currency` (the account's own when blank) from an account.
+/// A foreign amount is converted at the day's rate and kept in the note.
+pub fn record_spend_in_currency(
+    account_sel: str,
+    category_sel: str,
+    entry_minor: i64,
+    entry_currency: str,
+    date_raw: str,
+    payee: str,
+    note: str,
+    actor: str,
+    idem_key: str,
+) -> bm.core.TxItem needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    record_entry("spend", account_sel, category_sel, entry_minor, entry_currency, date_raw, payee, note, actor, idem_key)?
+}
+
+/// `record_spend_in_currency` for money coming in.
+pub fn record_income_in_currency(
+    account_sel: str,
+    category_sel: str,
+    entry_minor: i64,
+    entry_currency: str,
+    date_raw: str,
+    payee: str,
+    note: str,
+    actor: str,
+    idem_key: str,
+) -> bm.core.TxItem needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    record_entry("income", account_sel, category_sel, entry_minor, entry_currency, date_raw, payee, note, actor, idem_key)?
+}
+
+pub fn record_spend(
+    account_sel: str,
+    category_sel: str,
+    amount_minor: i64,
+    date_raw: str,
+    payee: str,
+    note: str,
+    actor: str,
+    idem_key: str,
+) -> bm.core.TxItem needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    record_entry("spend", account_sel, category_sel, amount_minor, "", date_raw, payee, note, actor, idem_key)?
+}
+
+pub fn record_income(
+    account_sel: str,
+    category_sel: str,
+    amount_minor: i64,
+    date_raw: str,
+    payee: str,
+    note: str,
+    actor: str,
+    idem_key: str,
+) -> bm.core.TxItem needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    record_entry("income", account_sel, category_sel, amount_minor, "", date_raw, payee, note, actor, idem_key)?
+}
+
+priv fn record_entry(
+    kind: str,
+    account_sel: str,
+    category_sel: str,
+    entry_minor: i64,
+    entry_currency: str,
+    date_raw: str,
+    payee: str,
+    note: str,
+    actor: str,
+    idem_key: str,
+) -> bm.core.TxItem needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    if entry_minor <= 0i64 { fail bm.core.Error.InvalidInput { detail: "The amount must be greater than zero." } }
+    let acct = resolve_account(account_sel)?
+    let cat = resolve_category(category_sel, if kind == "income" { "income" } else { "expense" })?
+    let base = get_base_currency()?
+    let date = date_or_today(date_raw)?
+    let entry_cur = get_currency(if entry_currency.trim().is_empty() { acct.currency } else { entry_currency })?
+    let native = entry_cur.code == acct.currency
+    let key = idem_key.trim()
+
+    let tx_id = write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            // A replayed foreign amount may convert differently by now, so only native ones are compared.
+            let replay = find_replay(key) { t =>
+                t.kind == kind && t.account_id == acct.id && t.category_id == cat.id && (!native || t.amount_minor == entry_minor)
+            }?
+            match replay {
+                .Some(id) => id
+                .None => {
+                    refuse_archived(acct)?
+                    let base_amt = non_zero_base(entry_minor, entry_cur.code, entry_cur.exponent, date)?
+                    let acct_amt = if native { entry_minor } else { convert_from_base(base_amt, acct.currency, acct.exponent, date)? }
+                    if acct_amt == 0i64 {
+                        fail bm.core.Error.InvalidInput { detail: "The amount is too small: it rounds to zero in ${acct.currency}." }
+                    }
+                    let full_note = if native {
+                        note.trim()
+                    } else {
+                        let paid = bm.core.format_money(entry_minor, entry_cur.code, entry_cur.exponent, entry_cur.symbol)
+                        if note.trim().is_empty() { paid } else { "$paid · ${note.trim()}" }
+                    }
+                    let id = insert_tx(TxDraft {
+                        kind: kind.clone(),
+                        date: date.clone(),
+                        payee: payee.trim(),
+                        note: full_note,
+                        source: "manual",
+                        actor: non_blank(actor, "cli"),
+                        idempotency_key: key.clone(),
+                        reverses_id: .None,
+                    })?
+                    let sign = if kind == "income" { 1i64 } else { -1i64 }
+                    insert_leg(id, 1i64, acct.id, acct.currency, sign * acct_amt, sign * base_amt, .None)?
+                    insert_leg(id, 2i64, cat.account_id, base.code, -sign * base_amt, -sign * base_amt, .Some(cat.id))?
+                    bump_rev()?
+                    id
+                }
+            }
+        }
+    }?
+    get_transaction(tx_id)?
+}
+
+/// What the destination account receives for a transfer, in its own currency.
+pub fn preview_transfer(from_sel: str, to_sel: str, amount_minor: i64, date_raw: str) -> i64 needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let from_acct = resolve_account(from_sel)?
+    let to_acct = resolve_account(to_sel)?
+    preview_currency_conversion(amount_minor, from_acct.currency, to_acct.currency, date_raw)?.0
+}
+
+/// Move money between two accounts. `to_amount_opt` is what actually arrived when the currencies
+/// differ; without it the day's rate decides.
+pub fn record_transfer(
+    from_sel: str,
+    to_sel: str,
+    amount_minor: i64,
+    to_amount_opt: Option<i64>,
+    date_raw: str,
+    payee: str,
+    note: str,
+    actor: str,
+    idem_key: str,
+) -> bm.core.TxItem needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    if amount_minor <= 0i64 { fail bm.core.Error.InvalidInput { detail: "The amount must be greater than zero." } }
+    let from_acct = resolve_account(from_sel)?
+    let to_acct = resolve_account(to_sel)?
+    if from_acct.id == to_acct.id { fail bm.core.Error.SameAccountTransfer }
+    let base = get_base_currency()?
+    let date = date_or_today(date_raw)?
+    let same_currency = from_acct.currency == to_acct.currency
+    if to_amount_opt is .Some(v) {
+        if v <= 0i64 { fail bm.core.Error.InvalidInput { detail: "The received amount must be greater than zero." } }
+        if same_currency && v != amount_minor {
+            fail bm.core.Error.InvalidInput { detail: "Both accounts are in ${from_acct.currency}, so the received amount must equal the sent one. Record a fee as a separate spend." }
+        }
+    }
+    let key = idem_key.trim()
+
+    let tx_id = write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            let replay = find_replay(key) { t =>
+                t.kind == "transfer" && t.account_id == from_acct.id && t.to_account_id == to_acct.id && t.amount_minor == amount_minor
+            }?
+            match replay {
+                .Some(id) => id
+                .None => {
+                    refuse_archived(from_acct)?
+                    refuse_archived(to_acct)?
+                    let by_rate = non_zero_base(amount_minor, from_acct.currency, from_acct.exponent, date)?
+                    let to_minor = if same_currency {
+                        amount_minor
+                    } else {
+                        to_amount_opt ?? convert_from_base(by_rate, to_acct.currency, to_acct.exponent, date)?
+                    }
+                    if to_minor == 0i64 {
+                        fail bm.core.Error.InvalidInput { detail: "The amount is too small: it rounds to zero in ${to_acct.currency}." }
+                    }
+                    // Money that arrives in the base currency is worth exactly itself, whatever the rate said.
+                    let base_amt = if to_acct.currency == base.code { to_minor } else { by_rate }
+                    let id = insert_tx(TxDraft {
+                        kind: "transfer",
+                        date: date.clone(),
+                        payee: payee.trim(),
+                        note: note.trim(),
+                        source: "manual",
+                        actor: non_blank(actor, "cli"),
+                        idempotency_key: key.clone(),
+                        reverses_id: .None,
+                    })?
+                    insert_leg(id, 1i64, from_acct.id, from_acct.currency, -amount_minor, -base_amt, .None)?
+                    insert_leg(id, 2i64, to_acct.id, to_acct.currency, to_minor, base_amt, .None)?
+                    bump_rev()?
+                    id
+                }
+            }
+        }
+    }?
+    get_transaction(tx_id)?
+}
+
+/// Append-only void: posts the exact opposite entry, linked via `reverses_id` and dated like the
+/// original so past balances stop counting it too.
+pub fn void_transaction(tx_id: i64, reason: str, actor: str) -> bm.core.TxItem needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let rev_id = write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            let orig = get_transaction(tx_id)?
+            if orig.voided || orig.kind == "reversal" { fail bm.core.Error.AlreadyVoided { tx_id } }
+            let title = if orig.payee.is_empty() { orig.kind.clone() } else { orig.payee.clone() }
+            let id = insert_tx(TxDraft {
+                kind: "reversal",
+                date: orig.date.clone(),
+                payee: "Void: $title",
+                note: if reason.trim().is_empty() { "Void #$tx_id" } else { "Void #$tx_id: ${reason.trim()}" },
+                source: "reversal",
+                actor: non_blank(actor, "cli"),
+                idempotency_key: "",
+                reverses_id: .Some(tx_id),
+            })?
+            let _ = db_exec(
+                "INSERT INTO postings(transaction_id, line_no, account_id, currency, amount_minor, base_amount_minor, category_id) SELECT ?, line_no, account_id, currency, -amount_minor, -base_amount_minor, category_id FROM postings WHERE transaction_id = ? ORDER BY line_no",
+                [sql.int(id), sql.int(tx_id)],
+            )?
+            bump_rev()?
+            id
+        }
+    }?
+    get_transaction(rev_id)?
+}
+
+// ---- Reading entries ----
+
+@derive(sql.Row)
+priv struct TxLegRow {
+    pub id: i64
+    pub kind: str
+    pub status: str
+    pub date: str
+    pub base_currency: str
+    pub payee: str
+    pub note: str
+    pub source: str
+    pub actor: str
+    pub voided_flag: i64
+    pub account_id: i64
+    pub account_name: str
+    pub account_type: str
+    pub currency: str
+    pub exponent: i64
+    pub symbol: str
+    pub amount_minor: i64
+    pub base_amount_minor: i64
+    pub category_id: i64
+    pub category_name: str
+    pub reconciled_at: Option<i64>
+}
+
+/// Turns one transaction's postings, in line order, into the item shown to people and agents.
+priv fn tx_item_from_legs(legs: Vec<TxLegRow>) -> bm.core.TxItem {
+    let h = legs[0]
+    let item = bm.core.TxItem {
+        id: h.id,
+        date: h.date.clone(),
+        kind: h.kind.clone(),
+        status: h.status.clone(),
+        amount_minor: 0i64,
+        currency: h.base_currency.clone(),
+        exponent: 2u8,
+        symbol: "",
+        base_amount_minor: 0i64,
+        base_currency: h.base_currency.clone(),
+        account_id: 0i64,
+        account_name: "",
+        to_account_id: 0i64,
+        to_account_name: "",
+        to_amount_minor: 0i64,
+        to_currency: "",
+        to_exponent: 0u8,
+        to_symbol: "",
+        category_id: 0i64,
+        category_name: "",
+        payee: h.payee.clone(),
+        note: h.note.clone(),
+        source: h.source.clone(),
+        actor: h.actor.clone(),
+        reconciled: false,
+        voided: h.voided_flag > 0i64,
+    }
+    let own_legs: u64 = 0u64
+    for p in legs {
+        if p.account_type == "asset" || p.account_type == "liability" { own_legs += 1u64 }
+    }
+    let two_sided = own_legs == 2u64
+    for p in legs {
+        let own = p.account_type == "asset" || p.account_type == "liability"
+        if two_sided && own && p.amount_minor > 0i64 {
+            item.to_account_id = p.account_id
+            item.to_account_name = p.account_name.clone()
+            item.to_amount_minor = p.amount_minor
+            item.to_currency = p.currency.clone()
+            item.to_exponent = p.exponent.to_u8()
+            item.to_symbol = p.symbol.clone()
+        } else if own {
+            // Spends and money sent read as positive amounts; other entries keep the sign that
+            // moves the account's natural balance.
+            let flip = h.kind == "spend" || two_sided || (h.kind != "income" && p.account_type == "liability")
+            item.account_id = p.account_id
+            item.account_name = p.account_name.clone()
+            item.currency = p.currency.clone()
+            item.exponent = p.exponent.to_u8()
+            item.symbol = p.symbol.clone()
+            item.amount_minor = if flip { -p.amount_minor } else { p.amount_minor }
+            item.base_amount_minor = if flip { -p.base_amount_minor } else { p.base_amount_minor }
+            item.reconciled = p.reconciled_at.is_some()
+        } else if p.category_id > 0i64 {
+            item.category_id = p.category_id
+            item.category_name = p.category_name.clone()
+        }
+    }
+    item
+}
+
+/// Items for the transactions a query selects as `id`, newest first.
+priv fn query_items(select_ids: str, params: [sql.Val]) -> Vec<bm.core.TxItem> needs { sql.Db } fails { bm.core.Error } {
+    let rows = db_query_as<TxLegRow>(
+        """
+SELECT t.id, t.kind, t.status, t.date, t.currency AS base_currency, t.payee, t.note, t.source, t.actor,
+       (SELECT count(*) FROM transactions r WHERE r.reverses_id = t.id) AS voided_flag,
+       p.account_id, a.name AS account_name, a.account_type,
+       p.currency, c.exponent, c.symbol, p.amount_minor, p.base_amount_minor,
+       COALESCE(p.category_id, 0) AS category_id, COALESCE(cat.name, '') AS category_name, p.reconciled_at
+FROM ($select_ids) picked
+JOIN transactions t ON t.id = picked.id
+JOIN postings p ON p.transaction_id = t.id
+JOIN accounts a ON a.id = p.account_id
+JOIN currencies c ON c.code = p.currency
+LEFT JOIN categories cat ON cat.id = p.category_id
+ORDER BY t.date DESC, t.id DESC, p.line_no ASC
+""",
+        params,
+    )?
+    let out: Vec<bm.core.TxItem> = []
+    let legs: Vec<TxLegRow> = []
+    for r in rows {
+        if !legs.is_empty() && legs[0].id != r.id {
+            out.push(tx_item_from_legs(legs))
+            legs = []
+        }
+        legs.push(r.clone())
+    }
+    if !legs.is_empty() { out.push(tx_item_from_legs(legs)) }
+    out
+}
+
+pub fn get_transaction(tx_id: i64) -> bm.core.TxItem needs { sql.Db } fails { bm.core.Error } {
+    let found = query_items("SELECT id FROM transactions WHERE id = ?", [sql.int(tx_id)])?
+    if found.is_empty() { fail bm.core.Error.TransactionNotFound { id: tx_id } }
+    found[0].clone()
+}
+
+priv fn tx_matches(t: bm.core.TxItem, needle: str) -> bool {
+    bm.core.str_contains_ci(t.payee, needle)
+        || bm.core.str_contains_ci(t.note, needle)
+        || bm.core.str_contains_ci(t.category_name, needle)
+        || bm.core.str_contains_ci(t.account_name, needle)
+        || bm.core.str_contains_ci(t.to_account_name, needle)
+}
+
+/// Newest entries first, at most `limit` (200 when not positive). `account_id` 0 and blank filters
+/// mean "any". Without `include_voided`, a voided entry and its reversal are both left out.
+pub fn list_transactions(
+    account_id: i64,
+    kind_filter: str,
+    search_query: str,
+    from_date: str,
+    to_date: str,
+    include_voided: bool,
+    limit: i64,
+) -> Vec<bm.core.TxItem> needs { sql.Db } fails { bm.core.Error } {
+    let kf = if kind_filter.trim().is_empty() { "" } else { bm.core.TxKind.parse(kind_filter)?.as_str() }
+    let needle = search_query.trim()
+    let fd = if from_date.trim().is_empty() { "" } else { bm.core.validate_date(from_date)? }
+    let td = if to_date.trim().is_empty() { "" } else { bm.core.validate_date(to_date)? }
+    if !fd.is_empty() && !td.is_empty() && fd > td {
+        fail bm.core.Error.InvalidInput { detail: "The start date $fd is after the end date $td." }
+    }
+    let lim = if limit <= 0i64 { 200i64 } else { limit }
+    // SQLite folds only ASCII case, so text search runs here and needs every row.
+    let sql_limit = if needle.is_empty() { lim } else { -1i64 }
+    let items = query_items(
+        """
+SELECT x.id AS id FROM transactions x
+WHERE (? = '' OR x.kind = ?)
+  AND (? = '' OR x.date >= ?)
+  AND (? = '' OR x.date <= ?)
+  AND (? = 0 OR EXISTS (SELECT 1 FROM postings xp WHERE xp.transaction_id = x.id AND xp.account_id = ?))
+  AND (? = 1 OR (x.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM transactions xr WHERE xr.reverses_id = x.id)))
+ORDER BY x.date DESC, x.id DESC LIMIT ?
+""",
+        [
+            sql.text(kf), sql.text(kf),
+            sql.text(fd), sql.text(fd),
+            sql.text(td), sql.text(td),
+            sql.int(account_id), sql.int(account_id),
+            sql.int(if include_voided { 1i64 } else { 0i64 }),
+            sql.int(sql_limit),
+        ],
+    )?
+    if needle.is_empty() { return items }
+    let out: Vec<bm.core.TxItem> = []
+    for t in items {
+        if out.len().to_i64() >= lim { break }
+        if tx_matches(t, needle) { out.push(t.clone()) }
+    }
+    out
+}

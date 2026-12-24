@@ -1,0 +1,275 @@
+namespace bm.store
+
+// ---- Reports. A voided entry and its reversal are left out of income and spending altogether ----
+
+@derive(sql.Row)
+priv struct CatAggRow {
+    pub category_id: i64
+    pub category_name: str
+    pub group_name: str
+    pub amount_minor: i64
+    pub tx_count: i64
+}
+
+@derive(sql.Row)
+priv struct MonthAggRow {
+    pub ym: str
+    pub expense_minor: i64
+    pub income_minor: i64
+}
+
+@derive(sql.Row)
+priv struct DayFlowRow {
+    pub date: str
+    pub income_minor: i64
+    pub expense_minor: i64
+}
+
+@derive(sql.Row)
+priv struct AccountMoveRow {
+    pub date: str
+    pub account_id: i64
+    pub amount_minor: i64
+}
+
+@derive(sql.Row, Copy)
+priv struct CashAggRow {
+    pub income_minor: i64
+    pub expense_minor: i64
+    pub adjustment_minor: i64
+    pub tx_count: i64
+}
+
+/// Most months averaged by `report_monthly_averages`.
+priv const AVG_MONTHS: u64 = 12u64
+
+/// Average spending and income of the last twelve months that had any. The current month is still
+/// running, so it only counts (as `partial`) when there is no finished one.
+pub fn report_monthly_averages() -> bm.core.MonthlyAvgReport needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let base = get_base_currency()?
+    let today = today_iso()
+    let this_month = today[0u64..7u64].clone()
+    let rows = db_query_as<MonthAggRow>(
+        """
+SELECT substr(t.date, 1, 7) AS ym,
+       COALESCE(SUM(CASE WHEN a.account_type = 'expense' THEN p.base_amount_minor ELSE 0 END), 0) AS expense_minor,
+       COALESCE(SUM(CASE WHEN a.account_type = 'income' THEN -p.base_amount_minor ELSE 0 END), 0) AS income_minor
+FROM postings p
+JOIN transactions t ON t.id = p.transaction_id
+JOIN accounts a ON a.id = p.account_id
+WHERE a.account_type IN ('expense', 'income') AND t.date <= ?
+  AND t.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = t.id)
+GROUP BY substr(t.date, 1, 7)
+ORDER BY ym DESC
+LIMIT ${AVG_MONTHS + 1u64}
+""",
+        [sql.text(today)],
+    )?
+    let count: i64 = 0i64
+    let tot_exp: i64 = 0i64
+    let tot_inc: i64 = 0i64
+    let from_month = ""
+    let to_month = ""
+    let partial = rows.len() == 1u64 && rows[0].ym == this_month
+    for r in rows {
+        if r.ym == this_month && !partial { continue }
+        if count >= AVG_MONTHS.to_i64() { break }
+        count += 1i64
+        tot_exp = bm.core.checked_add_i64(tot_exp, r.expense_minor)?
+        tot_inc = bm.core.checked_add_i64(tot_inc, r.income_minor)?
+        from_month = r.ym.clone()
+        if to_month.is_empty() { to_month = r.ym.clone() }
+    }
+    bm.core.MonthlyAvgReport {
+        from_month,
+        to_month,
+        partial,
+        base_currency: base.code,
+        base_exponent: base.exponent,
+        base_symbol: base.symbol,
+        months_counted: count,
+        total_expense_minor: tot_exp,
+        total_income_minor: tot_inc,
+        avg_monthly_expense_minor: if count > 0i64 { (tot_exp + (count / 2i64)) / count } else { 0i64 },
+        avg_monthly_income_minor: if count > 0i64 { (tot_inc + (count / 2i64)) / count } else { 0i64 },
+    }
+}
+
+pub fn report_cashflow(from_raw: str, to_raw: str) -> bm.core.CashflowReport needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let base = get_base_currency()?
+    let range = range_or_month(from_raw, to_raw)?
+    let row = db_query_one<CashAggRow>(
+        """
+SELECT
+    COALESCE(SUM(CASE WHEN a.account_type = 'income' THEN -p.base_amount_minor ELSE 0 END), 0) AS income_minor,
+    COALESCE(SUM(CASE WHEN a.account_type = 'expense' THEN p.base_amount_minor ELSE 0 END), 0) AS expense_minor,
+    COALESCE(SUM(CASE WHEN a.system_role = 'balance_adjustment' THEN -p.base_amount_minor ELSE 0 END), 0) AS adjustment_minor,
+    COUNT(DISTINCT CASE WHEN t.kind IN ('spend', 'income') THEN t.id ELSE NULL END) AS tx_count
+FROM postings p
+JOIN transactions t ON t.id = p.transaction_id
+JOIN accounts a ON a.id = p.account_id
+WHERE t.date >= ? AND t.date <= ?
+  AND t.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = t.id)
+""",
+        [sql.text(range.0), sql.text(range.1)],
+    )?
+    bm.core.CashflowReport {
+        from: range.0,
+        to: range.1,
+        base_currency: base.code,
+        base_exponent: base.exponent,
+        base_symbol: base.symbol,
+        income_minor: row.income_minor,
+        expense_minor: row.expense_minor,
+        net_minor: bm.core.checked_sub_i64(row.income_minor, row.expense_minor)?,
+        adjustment_minor: row.adjustment_minor,
+        tx_count: row.tx_count,
+    }
+}
+
+pub fn report_category(kind_raw: str, from_raw: str, to_raw: str) -> bm.core.CategoryReport needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let k = category_kind(non_blank(kind_raw, "expense"))?
+    let base = get_base_currency()?
+    let range = range_or_month(from_raw, to_raw)?
+    let rows = db_query_as<CatAggRow>(
+        """
+SELECT c.id AS category_id, c.name AS category_name, c.group_name,
+       COALESCE(SUM(CASE WHEN c.kind = 'income' THEN -p.base_amount_minor ELSE p.base_amount_minor END), 0) AS amount_minor,
+       COUNT(DISTINCT p.transaction_id) AS tx_count
+FROM postings p
+JOIN transactions t ON t.id = p.transaction_id
+JOIN categories c ON c.id = p.category_id
+WHERE c.kind = ? AND t.date >= ? AND t.date <= ?
+  AND t.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = t.id)
+GROUP BY c.id, c.name, c.group_name
+ORDER BY amount_minor DESC, c.name ASC
+""",
+        [sql.text(k), sql.text(range.0), sql.text(range.1)],
+    )?
+    let total: i64 = 0i64
+    for r in rows { total = bm.core.checked_add_i64(total, r.amount_minor)? }
+    let out: Vec<bm.core.CategoryReportRow> = []
+    for r in rows {
+        out.push(bm.core.CategoryReportRow {
+            category_id: r.category_id,
+            category_name: r.category_name.clone(),
+            group_name: r.group_name.clone(),
+            amount_minor: r.amount_minor,
+            // amount / total with four decimals, i.e. in basis points
+            share_bps: bm.core.convert_minor(r.amount_minor, 0u8, 4u8, 1i64, total)?,
+            tx_count: r.tx_count,
+        })
+    }
+    bm.core.CategoryReport {
+        from: range.0,
+        to: range.1,
+        kind: k,
+        base_currency: base.code,
+        base_exponent: base.exponent,
+        base_symbol: base.symbol,
+        total_minor: total,
+        rows: out,
+    }
+}
+
+pub fn get_status(db_path: str) -> bm.core.StatusInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    bm.core.StatusInfo {
+        version: bm.core.version(),
+        db_path: db_path.clone(),
+        ledger_name: get_meta("ledger_name")? ?? "Personal",
+        base_currency: get_base_currency()?.code,
+        today: today_iso(),
+        rev: get_rev()?,
+        account_count: db_scalar<i64>("SELECT count(*) FROM accounts WHERE account_type IN ('asset', 'liability') AND archived_at IS NULL", [])?,
+        category_count: db_scalar<i64>("SELECT count(*) FROM categories WHERE archived_at IS NULL", [])?,
+        tx_count: db_scalar<i64>("SELECT count(*) FROM transactions", [])?,
+        unreconciled_count: db_scalar<i64>("SELECT count(*) FROM postings p JOIN accounts a ON a.id = p.account_id WHERE a.account_type IN ('asset', 'liability') AND p.reconciled_at IS NULL", [])?,
+    }
+}
+
+/// One account's running balance while the chart walks through the days.
+@derive(Copy)
+priv struct RunningBalance {
+    pub account_id: i64
+    pub exponent: u8
+    pub rate: (i64, i64)
+    pub ledger_minor: i64
+    pub base_minor: i64
+}
+
+/// Net worth, income and spending for each of the last `days` days (2 to 366), ending today.
+/// Every account is valued at today's exchange rate, so the line shows money moving rather than
+/// rates being updated, and its last point equals the current net worth.
+pub fn daily_chart_series(days: i64) -> Vec<bm.core.DailyChartPoint> needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let n = if days < 2i64 { 2i64 } else if days > 366i64 { 366i64 } else { days }
+    let base = get_base_currency()?
+    let today = today_iso()
+    let today_d = try { std.time.parse_date(today)? } catch { _ => fail bm.core.Error.InvalidDate { raw: today.clone() } }
+    let first_d = std.time.add_days(today_d, -(n - 1i64))
+    let first = std.time.format_date(first_d)
+
+    let running: Vec<RunningBalance> = []
+    for a in list_accounts(true, .None)? {
+        let rate = try { resolve_fx_to_base(a.currency, today)? } catch {
+            bm.core.Error.FxRateMissing { .. } => (1i64, 1i64) // no rate means nothing was ever posted here
+            _ => ?
+        }
+        running.push(RunningBalance { account_id: a.id, exponent: a.exponent, rate, ledger_minor: 0i64, base_minor: 0i64 })
+    }
+    // Everything before the first day arrives as one move dated ''.
+    let moves = db_query_as<AccountMoveRow>(
+        """
+SELECT CASE WHEN t.date < ? THEN '' ELSE t.date END AS date, p.account_id, SUM(p.amount_minor) AS amount_minor
+FROM postings p
+JOIN transactions t ON t.id = p.transaction_id
+JOIN accounts a ON a.id = p.account_id
+WHERE a.account_type IN ('asset', 'liability') AND t.date <= ?
+GROUP BY CASE WHEN t.date < ? THEN '' ELSE t.date END, p.account_id
+ORDER BY date ASC
+""",
+        [sql.text(first), sql.text(today), sql.text(first)],
+    )?
+    let flows = db_query_as<DayFlowRow>(
+        """
+SELECT t.date,
+       COALESCE(SUM(CASE WHEN a.account_type = 'income' THEN -p.base_amount_minor ELSE 0 END), 0) AS income_minor,
+       COALESCE(SUM(CASE WHEN a.account_type = 'expense' THEN p.base_amount_minor ELSE 0 END), 0) AS expense_minor
+FROM postings p
+JOIN transactions t ON t.id = p.transaction_id
+JOIN accounts a ON a.id = p.account_id
+WHERE a.account_type IN ('income', 'expense') AND t.date >= ? AND t.date <= ?
+  AND t.reverses_id IS NULL AND NOT EXISTS (SELECT 1 FROM transactions r WHERE r.reverses_id = t.id)
+GROUP BY t.date
+ORDER BY t.date ASC
+""",
+        [sql.text(first), sql.text(today)],
+    )?
+
+    let out: Vec<bm.core.DailyChartPoint> = []
+    let net: i64 = 0i64
+    let m: u64 = 0u64
+    let f: u64 = 0u64
+    for i in 0i64..n {
+        let date = std.time.format_date(std.time.add_days(first_d, i))
+        while m < moves.len() && moves[m].date <= date {
+            for r in mut running {
+                if r.account_id == moves[m].account_id {
+                    r.ledger_minor = bm.core.checked_add_i64(r.ledger_minor, moves[m].amount_minor)?
+                    let now_base = bm.core.convert_minor(r.ledger_minor, r.exponent, base.exponent, r.rate.0, r.rate.1)?
+                    net = bm.core.checked_add_i64(net, bm.core.checked_sub_i64(now_base, r.base_minor)?)?
+                    r.base_minor = now_base
+                }
+            }
+            m += 1u64
+        }
+        let income: i64 = 0i64
+        let expense: i64 = 0i64
+        if f < flows.len() && flows[f].date == date {
+            income = flows[f].income_minor
+            expense = flows[f].expense_minor
+            f += 1u64
+        }
+        out.push(bm.core.DailyChartPoint { date, net_worth_minor: net, income_minor: income, expense_minor: expense })
+    }
+    out
+}

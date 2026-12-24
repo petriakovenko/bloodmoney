@@ -1,0 +1,15 @@
+Package {
+    name: "bm.desktop"
+    entry: "bm.desktop.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "bm.core", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "bm.store", source: .Path { path: "../store" }, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bm.present", source: .Path { path: "../present" }, caps: [] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }
+    ]
+}

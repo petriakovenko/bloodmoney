@@ -1,0 +1,73 @@
+/// Balances: set or reconcile one account, then the list of all of them.
+namespace bm.desktop
+
+priv fn balance_label(a: bm.core.AccountInfo) -> str {
+    if a.account_type == "liability" { "Amount owed (${a.currency})" } else { "Actual balance (${a.currency})" }
+}
+
+priv fn draw_balance_form(s: State, acct: bm.core.AccountInfo, p: Palette, mut v: ui.View<Msg>) {
+    v.col("form", ui.Box { w: .Fill, gap: SHEET_GAP, pad: ui.Insets.all(16.0), style: card_style(p, mut v) }) { mut v =>
+        v.row("r1", ui.Box { gap: 10.0 }) { mut v =>
+            draw_select(p, mut v, "acct", "Account", .Fill, "${acct.name}  ·  ${account_balance_text(acct)}", s.pick == .BalanceAccount, .BalanceAccount)
+            draw_field(p, mut v, "date", "As of", .Fixed { pt: 132.0 }, "YYYY-MM-DD", s.balance_date, .BalanceDate, .Some(Msg.BalanceSet))
+        }
+        v.row("r2", ui.Box { gap: 10.0 }) { mut v =>
+            draw_field(p, mut v, "target", balance_label(acct), .Fill, "e.g. 5120.40", s.balance_target, .BalanceTarget, .Some(Msg.BalanceSet))
+            draw_field(p, mut v, "note", "Note (optional)", .Fill, "Bank app, statement...", s.balance_note, .BalanceNote, .Some(Msg.BalanceSet))
+        }
+        if s.balance_result is .Some(r) {
+            draw_txt(mut v, "res", r.text, 12.0, ui.FACE_MEDIUM, if r.ok { p.ok } else { p.danger }, .Left, .Fill)
+        }
+        v.row("act", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            btn(p, mut v, "set", .Primary, "Set balance", Msg.BalanceSet)
+            btn(p, mut v, "rec", .Subtle, "Reconcile", Msg.BalanceReconcile)
+            draw_txt(mut v, "why", "Set corrects the ledger. Reconcile only compares the two.", 11.5, ui.FACE_REGULAR, p.faint, .Left, .Fill)
+        }
+    }
+}
+
+priv fn account_menu_items(s: State, selected_id: i64) -> Vec<MenuItem> {
+    let items: Vec<MenuItem> = []
+    for a in s.data.accounts {
+        items.push(MenuItem { label: a.name.clone(), detail: account_balance_text(a), selected: a.id == selected_id })
+    }
+    items
+}
+
+priv fn draw_balances(s: State, p: Palette, mut v: ui.View<Msg>) {
+    draw_page_header(p, mut v, "Balances") { mut v =>
+        sym_btn(p, mut v, "add", .Subtle, "plus", "Add account", false, Msg.AccountOpen)
+    }
+
+    let chosen = account_or_first(s, s.balance_account_id)
+    if chosen is .Some(acct) {
+        draw_section_note(p, mut v, "sh_set", "Update a balance", "Corrections never count as spending")
+        v.stack("set", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            draw_balance_form(s, acct, p, mut v)
+            if s.pick == .BalanceAccount {
+                // No height of its own, so opening the menu moves nothing.
+                let at = ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, pad: ui.Insets { left: 16.0, top: 16.0 + FIELD_H + MENU_GAP, right: 158.0, bottom: 0.0 } }
+                v.col("at", at) { mut v =>
+                    draw_menu(p, mut v, .Fill, account_menu_items(s, acct.id), |i| Msg.PickId { pick: .BalanceAccount, id: s.data.accounts[i].id }) { mut _v => () }
+                }
+            }
+        }
+        draw_section_note(p, mut v, "sh_all", "All accounts", "${s.data.overview.net_worth_text} net worth")
+    }
+
+    v.col("all", card_box(p, mut v)) { mut v =>
+        if chosen.is_none() {
+            draw_empty(p, mut v, "building.columns", "No accounts yet. Add a bank account, a card or cash to start.")
+        }
+        for i in 0u64..s.data.overview.accounts.len() {
+            if i > 0u64 { draw_hairline(p, mut v, "div_$i") }
+            let a = s.data.overview.accounts[i]
+            v.row("a_${a.id}", row_box(p, mut v, true)) { mut v =>
+                v.on_click(Msg.PickId { pick: .BalanceAccount, id: a.id })
+                draw_icon(mut v, "ic", account_symbol(a.is_liability, a.currency), 14.0, p.icon_dim)
+                draw_title_sub(p, mut v, a.name, "${a.currency} · ${a.reconciled_text}", ui.FACE_REGULAR)
+                draw_amount(p, mut v, a.balance_text, if a.is_liability { p.danger } else { p.text }, a.base_text)
+            }
+        }
+    }
+}

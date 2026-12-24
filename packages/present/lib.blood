@@ -1,0 +1,623 @@
+namespace bm.present
+
+@derive(Copy, Eq, Show)
+pub enum Tone {
+    Neutral
+    Positive
+    Negative
+    Warn
+    Accent
+}
+
+@derive(Eq, Show)
+pub struct AccountRowVM {
+    pub id: i64
+    pub name: str
+    pub account_type: str
+    pub subtitle: str
+    pub currency: str
+    pub balance_text: str
+    pub base_text: str
+    pub show_base: bool
+    pub reconciled_text: str
+    pub needs_reconcile: bool
+    pub is_liability: bool
+}
+
+@derive(Eq, Show)
+pub struct TxRowVM {
+    pub id: i64
+    pub date: str
+    pub kind: str
+    pub payee: str
+    pub subtitle: str
+    pub category: str
+    pub account: str
+    pub amount_text: str
+    /// What arrived, for a transfer between two currencies; blank otherwise.
+    pub received_text: str
+    pub tone: Tone
+    pub reconciled: bool
+    pub voided: bool
+}
+
+@derive(Show)
+pub struct CategoryBarVM {
+    pub name: str
+    pub group_name: str
+    pub amount_text: str
+    pub pct_text: str
+    pub ratio: f32
+    pub tx_count: i64
+}
+
+@derive(Show)
+pub struct ChartPointVM {
+    pub date: str
+    pub label: str
+    pub nw_text: str
+    pub inc_text: str
+    pub exp_text: str
+    pub has_inc: bool
+    pub has_exp: bool
+    pub norm_nw: f32
+    pub norm_inc: f32
+    pub norm_exp: f32
+}
+
+pub struct ChartVM {
+    pub points: Vec<ChartPointVM>
+    pub nw_max_text: str
+    pub nw_mid_text: str
+    pub nw_min_text: str
+    pub cf_max_text: str
+    pub cf_mid_text: str
+    pub cf_zero_text: str
+    pub start_label: str
+    pub mid_label: str
+    pub end_label: str
+    pub delta_text: str
+    pub delta_positive: bool
+    pub has_data: bool
+    pub has_cashflow: bool
+}
+
+pub struct OverviewVM {
+    pub as_of: str
+    pub base_currency: str
+    pub net_worth_text: str
+    pub assets_text: str
+    pub liabilities_text: str
+    pub has_liabilities: bool
+    pub month_income_text: str
+    pub month_expense_text: str
+    pub month_net_text: str
+    pub month_net_tone: Tone
+    pub month_adjustments_text: str
+    pub has_adjustments: bool
+    pub avg_monthly_spend_text: str
+    pub avg_monthly_sub_text: str
+    pub accounts: Vec<AccountRowVM>
+    pub recent_txs: Vec<TxRowVM>
+    pub top_categories: Vec<CategoryBarVM>
+}
+
+pub fn format_pct_bps(bps: i64) -> str {
+    let tenths = (bps + 5i64) / 10i64
+    "${tenths / 10i64}.${tenths % 10i64}%"
+}
+
+/// Terminal columns `s` takes, so Cyrillic, "₿" and "→" line up like plain letters.
+pub fn display_width(s: str) -> u64 {
+    let n: u64 = 0u64
+    for c in std.text.chars(s) { n += std.text.char_width(c) }
+    n
+}
+
+pub fn pad_right(s: str, width: u64) -> str {
+    let have = display_width(s)
+    let out = s.clone()
+    if have < width { out.push(" ".repeat(width - have)) }
+    out
+}
+
+pub fn pad_left(s: str, width: u64) -> str {
+    let have = display_width(s)
+    if have >= width { return s.clone() }
+    let out = " ".repeat(width - have)
+    out.push(s)
+    out
+}
+
+/// Widest a text cell gets in a terminal table before it is cut with "…".
+priv const MAX_CELL: u64 = 36u64
+
+priv fn clip_cell(s: str) -> str {
+    if display_width(s) <= MAX_CELL { return s.clone() }
+    let out = ""
+    let n: u64 = 0u64
+    for c in std.text.chars(s) {
+        let w = std.text.char_width(c)
+        if n + w > MAX_CELL - 1u64 { break }
+        out.push_scalar(c)
+        n += w
+    }
+    out.push("…")
+    out
+}
+
+/// Plain-text table: columns fit their widest cell and are separated by two spaces. A header that
+/// starts with ">" right-aligns its column; an all-blank header row is not printed.
+pub fn render_table(header: Vec<str>, rows: Vec<Vec<str>>) -> str {
+    let right: Vec<bool> = []
+    let widths: Vec<u64> = []
+    let titles: Vec<str> = []
+    let titled = false
+    for h in header {
+        let is_right = h.starts_with(">")
+        let title = if is_right { h[1u64..h.len()].clone() } else { h.clone() }
+        if !title.is_empty() { titled = true }
+        right.push(is_right)
+        widths.push(display_width(title))
+        titles.push(title)
+    }
+    for r in rows {
+        for i in 0u64..widths.len() {
+            let w = display_width(clip_cell(r[i]))
+            if w > widths[i] { widths[i] = w }
+        }
+    }
+    let out = ""
+    if titled { push_table_row(mut out, titles, widths, right) }
+    for r in rows { push_table_row(mut out, r, widths, right) }
+    out
+}
+
+priv fn push_table_row(mut out: str, cells: Vec<str>, widths: Vec<u64>, right: Vec<bool>) {
+    let line = ""
+    for i in 0u64..widths.len() {
+        if i > 0u64 { line.push("  ") }
+        let cell = clip_cell(cells[i])
+        line.push(if right[i] { pad_left(cell, widths[i]) } else { pad_right(cell, widths[i]) })
+    }
+    out.push(line.trim_end())
+    out.push("\n")
+}
+
+pub fn format_account_row(a: bm.core.AccountInfo, base_code: str, base_exp: u8, base_sym: str) -> AccountRowVM {
+    let is_liab = a.account_type == "liability"
+    let sub = if !a.institution.is_empty() && !a.last4.is_empty() {
+        "${a.institution} · ••••${a.last4}"
+    } else if !a.institution.is_empty() {
+        a.institution.clone()
+    } else if !a.last4.is_empty() {
+        "••••${a.last4}"
+    } else if is_liab {
+        "Liability"
+    } else {
+        "Asset"
+    }
+    let bal_txt = bm.core.format_money(a.balance_minor, a.currency, a.exponent, a.symbol)
+    let show_base = a.currency != base_code
+    let base_txt = if show_base {
+        "≈ ${bm.core.format_money(a.base_balance_minor, base_code, base_exp, base_sym)}"
+    } else {
+        ""
+    }
+    let rec_txt = if a.last_reconciled_at.is_empty() {
+        "Not reconciled"
+    } else {
+        "Checked ${a.last_reconciled_at}"
+    }
+    AccountRowVM {
+        id: a.id,
+        name: a.name.clone(),
+        account_type: a.account_type.clone(),
+        subtitle: sub,
+        currency: a.currency.clone(),
+        balance_text: bal_txt,
+        base_text: base_txt,
+        show_base,
+        reconciled_text: rec_txt,
+        needs_reconcile: a.last_reconciled_at.is_empty(),
+        is_liability: is_liab,
+    }
+}
+
+pub fn format_tx_row(tx: bm.core.TxItem) -> TxRowVM {
+    let payee = if !tx.payee.is_empty() {
+        tx.payee.clone()
+    } else if tx.kind == "transfer" {
+        "Transfer to ${tx.to_account_name}"
+    } else if tx.kind == "adjustment" {
+        "Balance Adjustment"
+    } else if tx.kind == "opening" {
+        "Opening Balance"
+    } else {
+        tx.category_name.clone()
+    }
+
+    let two_sided = tx.to_account_id > 0i64
+    let acct_label = if two_sided {
+        "${tx.account_name} → ${tx.to_account_name}"
+    } else {
+        tx.account_name.clone()
+    }
+
+    let cat_label = if !tx.category_name.is_empty() {
+        tx.category_name.clone()
+    } else if tx.kind == "transfer" {
+        "Transfer"
+    } else if tx.kind == "adjustment" {
+        "Adjustment"
+    } else if tx.kind == "opening" {
+        "Opening"
+    } else if tx.kind == "reversal" {
+        "Reversal"
+    } else {
+        "Uncategorized"
+    }
+
+    let amt_txt = if tx.kind == "spend" {
+        "-${bm.core.format_money(tx.amount_minor, tx.currency, tx.exponent, tx.symbol)}"
+    } else if tx.kind == "income" {
+        "+${bm.core.format_money(tx.amount_minor, tx.currency, tx.exponent, tx.symbol)}"
+    } else if two_sided {
+        bm.core.format_money(tx.amount_minor, tx.currency, tx.exponent, tx.symbol)
+    } else {
+        bm.core.format_signed_money(tx.amount_minor, tx.currency, tx.exponent, tx.symbol)
+    }
+
+    let tone = if tx.voided {
+        Tone.Neutral
+    } else if tx.kind == "income" {
+        Tone.Positive
+    } else if tx.kind == "spend" {
+        Tone.Negative
+    } else if tx.kind == "adjustment" {
+        Tone.Warn
+    } else {
+        Tone.Neutral
+    }
+
+    TxRowVM {
+        id: tx.id,
+        date: tx.date.clone(),
+        kind: tx.kind.clone(),
+        payee,
+        subtitle: tx.note.clone(),
+        category: cat_label,
+        account: acct_label,
+        amount_text: amt_txt,
+        received_text: if two_sided && tx.to_currency != tx.currency {
+            bm.core.format_money(tx.to_amount_minor, tx.to_currency, tx.to_exponent, tx.to_symbol)
+        } else {
+            ""
+        },
+        tone,
+        reconciled: tx.reconciled,
+        voided: tx.voided,
+    }
+}
+
+/// "$5.4k", "$1.2M", "3.4B RSD": a chart axis label with `digits` decimals, rounded down.
+pub fn format_compact_money(minor: i64, code: str, exp: u8, sym: str, digits: u8) -> str {
+    let div_i = bm.core.pow10_i64(exp) ?? 100i64
+    let neg = minor < 0i64
+    let abs_m = if neg { -minor } else { minor }
+    let whole = abs_m / div_i
+    let s = if sym.is_empty() { code } else { sym }
+    let prefix = bm.core.currency_symbol_prefix(code)
+    let (unit, suffix) = if whole >= 1000000000i64 { (1000000000i64, "B") }
+        else if whole >= 1000000i64 { (1000000i64, "M") }
+        else if whole >= 1000i64 { (1000i64, "k") }
+        else { (1i64, "") }
+    let mag = if unit == 1i64 {
+        "$whole"
+    } else {
+        let scale = bm.core.pow10_i64(digits) ?? 10i64
+        "${bm.core.format_minor(whole / (unit / scale), digits)}$suffix"
+    }
+    let out = if neg { "-" } else { "" }
+    if prefix {
+        out.push(s)
+        out.push(mag)
+    } else {
+        out.push(mag)
+        out.push(" ")
+        out.push(s)
+    }
+    out
+}
+
+/// "2026-12-24" as "Dec 24"; anything else unchanged.
+pub fn short_date_label(iso: str) -> str {
+    let d_opt: Option<std.time.Date> = try { std.time.parse_date(iso)? }
+    match d_opt {
+        .Some(d) => "${std.time.month_short(d.month)} ${d.day.to_u64()}"
+        .None => iso.clone()
+    }
+}
+
+pub fn build_chart_vm(
+    series: Vec<bm.core.DailyChartPoint>,
+    base_code: str,
+    base_exp: u8,
+    base_sym: str,
+) -> ChartVM {
+    if series.is_empty() {
+        return ChartVM {
+            points: [],
+            nw_max_text: "",
+            nw_mid_text: "",
+            nw_min_text: "",
+            cf_max_text: "",
+            cf_mid_text: "",
+            cf_zero_text: "",
+            start_label: "",
+            mid_label: "",
+            end_label: "",
+            delta_text: "",
+            delta_positive: true,
+            has_data: false,
+            has_cashflow: false,
+        }
+    }
+
+    // Trim leading empty days before the ledger's first recorded activity so the chart zooms cleanly on real data
+    let first_active: u64 = 0u64
+    let any_nz = false
+    for i in 0u64..series.len() {
+        let pt = series[i]
+        if pt.net_worth_minor != 0i64 || pt.income_minor != 0i64 || pt.expense_minor != 0i64 {
+            first_active = i
+            any_nz = true
+            break
+        }
+    }
+    let active: Vec<bm.core.DailyChartPoint> = []
+    let start_ix = if any_nz && (series.len() - first_active) >= 2u64 { first_active } else { 0u64 }
+    for i in start_ix..series.len() {
+        active.push(series[i].clone())
+    }
+
+    let nw_min = active[0].net_worth_minor
+    let nw_max = active[0].net_worth_minor
+    let cf_max: i64 = 0i64
+    for pt in active {
+        if pt.net_worth_minor < nw_min { nw_min = pt.net_worth_minor }
+        if pt.net_worth_minor > nw_max { nw_max = pt.net_worth_minor }
+        if pt.income_minor > cf_max { cf_max = pt.income_minor }
+        if pt.expense_minor > cf_max { cf_max = pt.expense_minor }
+    }
+
+    // Add gentle padding above/below bounds; never dip below $0 when net worth is non-negative
+    let raw_span = nw_max - nw_min
+    let pad = if raw_span > 0i64 { raw_span / 8i64 } else if nw_max != 0i64 { (if nw_max < 0i64 { -nw_max } else { nw_max }) / 10i64 } else { 10000i64 }
+    let lo_raw = nw_min - pad
+    let lo = if nw_min >= 0i64 && lo_raw < 0i64 { 0i64 } else { lo_raw }
+    let hi = nw_max + pad
+    let span = if hi > lo { hi - lo } else { 1i64 }
+    let mid = lo + (span / 2i64)
+
+    let cf_hi = if cf_max > 0i64 { cf_max } else { 1i64 }
+
+    let pts: Vec<ChartPointVM> = []
+    for pt in active {
+        let norm_nw = ((pt.net_worth_minor - lo).to_f64() / span.to_f64()).to_f32()
+        let norm_inc = (pt.income_minor.to_f64() / cf_hi.to_f64()).to_f32()
+        let norm_exp = (pt.expense_minor.to_f64() / cf_hi.to_f64()).to_f32()
+        pts.push(ChartPointVM {
+            date: pt.date.clone(),
+            label: short_date_label(pt.date),
+            nw_text: bm.core.format_money(pt.net_worth_minor, base_code, base_exp, base_sym),
+            inc_text: bm.core.format_money(pt.income_minor, base_code, base_exp, base_sym),
+            exp_text: bm.core.format_money(pt.expense_minor, base_code, base_exp, base_sym),
+            has_inc: pt.income_minor > 0i64,
+            has_exp: pt.expense_minor > 0i64,
+            norm_nw,
+            norm_inc,
+            norm_exp,
+        })
+    }
+
+    let first_nw = active[0].net_worth_minor
+    let last_nw = active[active.len() - 1u64].net_worth_minor
+    let delta = last_nw - first_nw
+    let delta_txt = bm.core.format_signed_money(delta, base_code, base_exp, base_sym)
+
+    // More decimals when the line moves so little that the three labels would read the same.
+    let digits: u8 = 1u8
+    while digits < 3u8 && format_compact_money(lo, base_code, base_exp, base_sym, digits) == format_compact_money(mid, base_code, base_exp, base_sym, digits) {
+        digits += 1u8
+    }
+
+    let mid_ix = active.len() / 2u64
+    ChartVM {
+        points: pts,
+        nw_max_text: format_compact_money(hi, base_code, base_exp, base_sym, digits),
+        nw_mid_text: format_compact_money(mid, base_code, base_exp, base_sym, digits),
+        nw_min_text: format_compact_money(lo, base_code, base_exp, base_sym, digits),
+        cf_max_text: format_compact_money(cf_max, base_code, base_exp, base_sym, 1u8),
+        cf_mid_text: format_compact_money(cf_max / 2i64, base_code, base_exp, base_sym, 1u8),
+        cf_zero_text: format_compact_money(0i64, base_code, base_exp, base_sym, 1u8),
+        start_label: short_date_label(active[0].date),
+        mid_label: short_date_label(active[mid_ix].date),
+        end_label: short_date_label(active[active.len() - 1u64].date),
+        delta_text: delta_txt,
+        delta_positive: delta >= 0i64,
+        has_data: any_nz,
+        has_cashflow: cf_max > 0i64,
+    }
+}
+
+pub fn build_overview_vm(
+    bals: bm.core.BalancesReport,
+    cf: bm.core.CashflowReport,
+    avg: bm.core.MonthlyAvgReport,
+    cats: bm.core.CategoryReport,
+    txs: Vec<bm.core.TxItem>,
+) -> OverviewVM {
+    let accts: Vec<AccountRowVM> = []
+    for a in bals.accounts {
+        accts.push(format_account_row(a, bals.base_currency, bals.base_exponent, bals.base_symbol))
+    }
+    let recent: Vec<TxRowVM> = []
+    let count: u64 = 0u64
+    for t in txs {
+        if count >= 12u64 { break }
+        recent.push(format_tx_row(t))
+        count += 1u64
+    }
+    let bars: Vec<CategoryBarVM> = []
+    let bcount: u64 = 0u64
+    for r in cats.rows {
+        if bcount >= 8u64 { break }
+        let ratio = if cats.total_minor > 0i64 {
+            (r.amount_minor.to_f64() / cats.total_minor.to_f64()).to_f32()
+        } else {
+            0.0
+        }
+        bars.push(CategoryBarVM {
+            name: r.category_name.clone(),
+            group_name: r.group_name.clone(),
+            amount_text: bm.core.format_money(r.amount_minor, cats.base_currency, cats.base_exponent, cats.base_symbol),
+            pct_text: format_pct_bps(r.share_bps),
+            ratio,
+            tx_count: r.tx_count,
+        })
+        bcount += 1u64
+    }
+    let net_tone = if cf.net_minor >= 0i64 { Tone.Positive } else { Tone.Negative }
+    OverviewVM {
+        as_of: bals.as_of.clone(),
+        base_currency: bals.base_currency.clone(),
+        net_worth_text: bm.core.format_money(bals.net_worth_base_minor, bals.base_currency, bals.base_exponent, bals.base_symbol),
+        assets_text: bm.core.format_money(bals.assets_base_minor, bals.base_currency, bals.base_exponent, bals.base_symbol),
+        liabilities_text: bm.core.format_money(bals.liabilities_base_minor, bals.base_currency, bals.base_exponent, bals.base_symbol),
+        has_liabilities: bals.liabilities_base_minor > 0i64,
+        month_income_text: bm.core.format_money(cf.income_minor, cf.base_currency, cf.base_exponent, cf.base_symbol),
+        month_expense_text: bm.core.format_money(cf.expense_minor, cf.base_currency, cf.base_exponent, cf.base_symbol),
+        month_net_text: bm.core.format_signed_money(cf.net_minor, cf.base_currency, cf.base_exponent, cf.base_symbol),
+        month_net_tone: net_tone,
+        month_adjustments_text: bm.core.format_signed_money(cf.adjustment_minor, cf.base_currency, cf.base_exponent, cf.base_symbol),
+        has_adjustments: cf.adjustment_minor != 0i64,
+        avg_monthly_spend_text: bm.core.format_money(avg.avg_monthly_expense_minor, avg.base_currency, avg.base_exponent, avg.base_symbol),
+        avg_monthly_sub_text: if avg.months_counted == 0i64 {
+            "No spending yet"
+        } else if avg.partial {
+            "This month so far"
+        } else if avg.months_counted == 1i64 {
+            "Last full month"
+        } else {
+            "Over ${avg.months_counted} full months"
+        },
+        accounts: accts,
+        recent_txs: recent,
+        top_categories: bars,
+    }
+}
+
+/// Accounts with their type and balance, plus the base-currency value of foreign ones.
+pub fn render_accounts_table(accounts: Vec<bm.core.AccountInfo>, base_code: str, base_exp: u8, base_sym: str) -> str {
+    let rows: Vec<Vec<str>> = []
+    for a in accounts {
+        rows.push([
+            "${a.id}",
+            if a.archived { "${a.name} (archived)" } else { a.name.clone() },
+            a.account_type.clone(),
+            bm.core.format_money(a.balance_minor, a.currency, a.exponent, a.symbol),
+            if a.currency == base_code { "" } else { "≈ ${bm.core.format_money(a.base_balance_minor, base_code, base_exp, base_sym)}" },
+        ])
+    }
+    render_table(["ID", "ACCOUNT", "TYPE", ">BALANCE", ">"], rows)
+}
+
+pub fn render_balances_table(r: bm.core.BalancesReport) -> str {
+    let out = "Balances on ${r.as_of}\n\n"
+    if r.accounts.is_empty() {
+        out.push("No accounts yet. Add one with `bloodmoney accounts add NAME`.\n")
+    } else {
+        out.push(render_accounts_table(r.accounts, r.base_currency, r.base_exponent, r.base_symbol))
+    }
+    out.push("\n")
+    out.push(render_table(["", ">"], [
+        ["Assets", bm.core.format_money(r.assets_base_minor, r.base_currency, r.base_exponent, r.base_symbol)],
+        ["Liabilities", bm.core.format_money(r.liabilities_base_minor, r.base_currency, r.base_exponent, r.base_symbol)],
+        ["Net worth", bm.core.format_money(r.net_worth_base_minor, r.base_currency, r.base_exponent, r.base_symbol)],
+    ]))
+    out
+}
+
+pub fn render_tx_table(items: Vec<bm.core.TxItem>) -> str {
+    if items.is_empty() { return "No transactions.\n" }
+    let rows: Vec<Vec<str>> = []
+    for tx in items {
+        let vm = format_tx_row(tx)
+        rows.push([
+            "${vm.id}",
+            vm.date,
+            if vm.voided { "${vm.kind} (voided)" } else { vm.kind },
+            vm.account,
+            vm.category,
+            vm.payee,
+            if vm.received_text.is_empty() { vm.amount_text } else { "${vm.amount_text} → ${vm.received_text}" },
+        ])
+    }
+    render_table(["ID", "DATE", "KIND", "ACCOUNT", "CATEGORY", "PAYEE", ">AMOUNT"], rows)
+}
+
+pub fn render_monthly_avg(a: bm.core.MonthlyAvgReport) -> str {
+    if a.months_counted == 0i64 { return "No income or spending recorded yet.\n" }
+    let span = if a.partial {
+        "${a.to_month}, still in progress"
+    } else if a.months_counted == 1i64 {
+        a.to_month.clone()
+    } else {
+        "${a.months_counted} months, ${a.from_month} to ${a.to_month}"
+    }
+    let out = "Monthly average ($span)\n"
+    out.push(render_table(["", ">"], [
+        ["Spending", bm.core.format_money(a.avg_monthly_expense_minor, a.base_currency, a.base_exponent, a.base_symbol)],
+        ["Income", bm.core.format_money(a.avg_monthly_income_minor, a.base_currency, a.base_exponent, a.base_symbol)],
+    ]))
+    out
+}
+
+pub fn render_cashflow(cf: bm.core.CashflowReport) -> str {
+    let rows: Vec<Vec<str>> = [
+        ["Income", bm.core.format_money(cf.income_minor, cf.base_currency, cf.base_exponent, cf.base_symbol)],
+        ["Expenses", bm.core.format_money(cf.expense_minor, cf.base_currency, cf.base_exponent, cf.base_symbol)],
+        ["Net", bm.core.format_signed_money(cf.net_minor, cf.base_currency, cf.base_exponent, cf.base_symbol)],
+    ]
+    let out = "Cashflow ${cf.from} to ${cf.to}\n"
+    out.push(render_table(["", ">"], rows))
+    if cf.adjustment_minor != 0i64 {
+        let adj = bm.core.format_signed_money(cf.adjustment_minor, cf.base_currency, cf.base_exponent, cf.base_symbol)
+        out.push("Balance adjustments of $adj are not counted above.\n")
+    }
+    out
+}
+
+pub fn render_category_report(rep: bm.core.CategoryReport) -> str {
+    let title = if rep.kind == "income" { "Income" } else { "Spending" }
+    let out = "$title by category, ${rep.from} to ${rep.to}\n\n"
+    if rep.rows.is_empty() {
+        out.push("Nothing in this period.\n")
+        return out
+    }
+    let rows: Vec<Vec<str>> = []
+    for r in rep.rows {
+        rows.push([
+            r.category_name.clone(),
+            r.group_name.clone(),
+            bm.core.format_money(r.amount_minor, rep.base_currency, rep.base_exponent, rep.base_symbol),
+            format_pct_bps(r.share_bps),
+            "${r.tx_count}",
+        ])
+    }
+    let total = bm.core.format_money(rep.total_minor, rep.base_currency, rep.base_exponent, rep.base_symbol)
+    rows.push(["Total", "", total, "", ""])
+    out.push(render_table(["CATEGORY", "GROUP", ">AMOUNT", ">SHARE", ">ENTRIES"], rows))
+    out
+}

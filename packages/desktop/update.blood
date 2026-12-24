@@ -1,0 +1,550 @@
+/// Everything that happens in answer to a click, a key or a timer.
+namespace bm.desktop
+
+/// Path of a field inside the open sheet.
+priv fn sheet_field(a: str, b: str) -> ui.Id {
+    let sheet = ui.key("root").child("modal").child("place").child("sheet")
+    if b.is_empty() { sheet.child(a).child("in") } else { sheet.child(a).child(b).child("in") }
+}
+
+priv fn close_overlays(mut s: State) {
+    s.modal = .None
+    s.pick = .None
+    s.modal_error = ""
+    s.quick_new_cat_error = ""
+}
+
+// ---- Quick entry ----
+
+/// Start a fresh entry. Only the last used account and categories carry over.
+priv fn open_quick(mut s: State, mut cmds: ui.Cmds<Msg>, kind: QuickKind) needs { sql.Db, std.sys.Clock } {
+    close_overlays(mut s)
+    s.modal = .Quick
+    s.quick_kind = kind
+    s.quick_currency = ""
+    s.quick_amount.set("")
+    s.quick_received.set("")
+    s.quick_payee.set("")
+    s.quick_note.set("")
+    s.quick_new_cat.set("")
+    s.quick_date.set(s.data.today.clone())
+    refresh_quick_hint(mut s)
+    cmds.focus(sheet_field("r1", "amount"))
+}
+
+/// What saving the entry would do, for the cases where the amount alone doesn't say it.
+priv fn quick_hint(s: State) -> Option<Hint> needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let .Some(acct) = quick_account(s) else { return .None }
+    let date = s.quick_date.value.trim()
+    let typed = s.quick_amount.value.trim()
+    if s.quick_kind == .Balance {
+        let target = bm.core.parse_minor(if typed.is_empty() { "0" } else { typed }, acct.exponent)?
+        let r = bm.store.set_balance("id:${acct.id}", target, date, "", "app", true)?
+        let text = "The ledger says ${bm.core.format_money(r.previous_minor, r.currency, r.exponent, r.symbol)}"
+        if !typed.is_empty() {
+            text.push(if r.changed { ", so this records ${bm.core.format_signed_money(r.delta_minor, r.currency, r.exponent, r.symbol)}" } else { ", the same amount" })
+        }
+        return .Some(Hint { text: "$text.", ok: true })
+    }
+    if s.quick_kind == .Transfer {
+        let .Some(to) = quick_to_account(s) else {
+            return .Some(Hint { text: "Add a second account to transfer between accounts.", ok: false })
+        }
+        if to.currency == acct.currency { return .None }
+        if !s.quick_received.value.trim().is_empty() {
+            return .Some(Hint { text: "The exact amount received is used instead of the saved rate.", ok: true })
+        }
+        if typed.is_empty() { return .Some(Hint { text: "Leave Received blank to use the saved exchange rate.", ok: true }) }
+        let sent = bm.core.parse_minor(typed, acct.exponent)?
+        let got = bm.store.preview_transfer("id:${acct.id}", "id:${to.id}", sent, date)?
+        return .Some(Hint { text: "≈ ${bm.core.format_money(got, to.currency, to.exponent, to.symbol)} will arrive in ${to.name}.", ok: true })
+    }
+    let entry = quick_entry_currency(s, acct)
+    if entry.code == acct.currency { return .None }
+    if typed.is_empty() { return .Some(Hint { text: "Converted to ${acct.currency} at the saved exchange rate.", ok: true }) }
+    let minor = bm.core.parse_minor(typed, entry.exponent)?
+    let conv = bm.store.preview_currency_conversion(minor, entry.code, acct.currency, date)?
+    let verb = if s.quick_kind == .Spend { "come out of" } else { "go to" }
+    .Some(Hint { text: "≈ ${bm.core.format_money(conv.0, acct.currency, acct.exponent, acct.symbol)} will $verb ${acct.name}.", ok: true })
+}
+
+priv fn refresh_quick_hint(mut s: State) needs { sql.Db, std.sys.Clock } {
+    if s.modal != .Quick { return }
+    s.quick_hint = try {
+        quick_hint(s)?
+    } catch {
+        // Half-typed amounts and dates are explained on save, not on every key press.
+        bm.core.Error.InvalidAmount { .. } | bm.core.Error.InvalidDate { .. } => .Some(Hint { text: "Keep typing…", ok: true })
+        e => .Some(Hint { text: bm.core.format_error(e), ok: false })
+    }
+}
+
+/// Record the entry and return what to tell the user.
+priv fn save_quick(s: State, acct: bm.core.AccountInfo) -> str needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let sel = "id:${acct.id}"
+    let entry = quick_entry_currency(s, acct)
+    let date = s.quick_date.value.trim()
+    let payee = s.quick_payee.value.trim()
+    let note = s.quick_note.value.trim()
+    let minor = bm.core.parse_minor(s.quick_amount.value, entry.exponent)?
+    match s.quick_kind {
+        .Spend => {
+            let cat = match quick_category(s) { .Some(c) => "id:${c.id}", .None => "Uncategorized" }
+            let tx = bm.store.record_spend_in_currency(sel, cat, minor, entry.code, date, payee, note, "app", "")?
+            "Spent ${bm.core.format_money(tx.amount_minor, tx.currency, tx.exponent, tx.symbol)} from ${acct.name}"
+        }
+        .Income => {
+            let cat = match quick_category(s) { .Some(c) => "id:${c.id}", .None => "Other Income" }
+            let tx = bm.store.record_income_in_currency(sel, cat, minor, entry.code, date, payee, note, "app", "")?
+            "Received ${bm.core.format_money(tx.amount_minor, tx.currency, tx.exponent, tx.symbol)} in ${acct.name}"
+        }
+        .Transfer => {
+            let .Some(to) = quick_to_account(s) else {
+                fail bm.core.Error.InvalidInput { detail: "Add a second account to transfer between accounts." }
+            }
+            let typed = s.quick_received.value.trim()
+            let received: Option<i64> = if to.currency == acct.currency || typed.is_empty() {
+                .None
+            } else {
+                .Some(bm.core.parse_minor(typed, to.exponent)?)
+            }
+            let _ = bm.store.record_transfer(sel, "id:${to.id}", minor, received, date, payee, note, "app", "")?
+            "Moved ${bm.core.format_money(minor, acct.currency, acct.exponent, acct.symbol)} from ${acct.name} to ${to.name}"
+        }
+        .Balance => {
+            let r = bm.store.set_balance(sel, minor, date, note, "app", false)?
+            balance_set_text(r)
+        }
+    }
+}
+
+priv fn balance_set_text(r: bm.core.BalanceSetResult) -> str {
+    let now = bm.core.format_money(r.target_minor, r.currency, r.exponent, r.symbol)
+    if !r.changed { return "${r.account_name} already matched $now" }
+    "${r.account_name} is now $now (${bm.core.format_signed_money(r.delta_minor, r.currency, r.exponent, r.symbol)})"
+}
+
+priv fn submit_quick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std.sys.Clock } {
+    let .Some(acct) = quick_account(s) else { return }
+    let done = try {
+        save_quick(s, acct)?
+    } catch {
+        e => {
+            s.modal_error = bm.core.format_error(e)
+            return
+        }
+    }
+    close_overlays(mut s)
+    reload(mut s, mut cmds)
+    if s.sync_ok { show_toast(mut s, mut cmds, done, true) }
+}
+
+priv fn add_quick_category(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std.sys.Clock } {
+    let name = s.quick_new_cat.value.trim()
+    if name.is_empty() {
+        s.quick_new_cat_error = "Type a name first."
+        return
+    }
+    let is_income = s.quick_kind == .Income
+    let added = try {
+        bm.store.add_category(name, if is_income { "income" } else { "expense" }, "Custom")?
+    } catch {
+        e => {
+            s.quick_new_cat_error = bm.core.format_error(e)
+            return
+        }
+    }
+    s.quick_new_cat.set("")
+    s.quick_new_cat_error = ""
+    if is_income { s.quick_income_cat_id = added.id } else { s.quick_expense_cat_id = added.id }
+    s.pick = .None
+    reload(mut s, mut cmds)
+}
+
+// ---- Accounts, balances, currencies ----
+
+priv fn open_account(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    close_overlays(mut s)
+    s.modal = .Account
+    s.account_type_ix = 0u64
+    s.account_currency = s.data.overview.base_currency.clone()
+    s.account_name.set("")
+    s.account_opening.set("")
+    s.account_institution.set("")
+    cmds.focus(sheet_field("name", ""))
+}
+
+priv fn save_account(s: State) -> bm.core.AccountInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let cur = bm.store.get_currency(s.account_currency)?
+    let typed = s.account_opening.value.trim()
+    let opening = bm.core.parse_minor(if typed.is_empty() { "0" } else { typed }, cur.exponent)?
+    let kind = if s.account_type_ix == 1u64 { "liability" } else { "asset" }
+    bm.store.add_account(s.account_name.value.trim(), kind, cur.code, s.account_institution.value.trim(), "", opening, s.data.today, "app")?
+}
+
+priv fn submit_account(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std.sys.Clock } {
+    let created = try {
+        save_account(s)?
+    } catch {
+        e => {
+            s.modal_error = bm.core.format_error(e)
+            return
+        }
+    }
+    close_overlays(mut s)
+    reload(mut s, mut cmds)
+    if s.sync_ok { show_toast(mut s, mut cmds, "Added ${created.name} (${created.currency})", true) }
+}
+
+/// Set the balance, or with `reconcile` only check it against the ledger.
+priv fn submit_balance(mut s: State, mut cmds: ui.Cmds<Msg>, reconcile: bool) needs { sql.Db, std.sys.Clock } {
+    let .Some(acct) = account_or_first(s, s.balance_account_id) else { return }
+    let sel = "id:${acct.id}"
+    let date = s.balance_date.value.trim()
+    let note = s.balance_note.value.trim()
+    let done = try {
+        let target = bm.core.parse_minor(s.balance_target.value, acct.exponent)?
+        if reconcile {
+            let r = bm.store.reconcile_balance(sel, target, date, note)?
+            let n = r.reconciled_count
+            "${acct.name} matches. ${if n == 1i64 { "1 entry" } else { "$n entries" }} newly confirmed."
+        } else {
+            balance_set_text(bm.store.set_balance(sel, target, date, note, "app", false)?)
+        }
+    } catch {
+        e => {
+            s.balance_result = .Some(Hint { text: bm.core.format_error(e), ok: false })
+            return
+        }
+    }
+    s.balance_target.set("")
+    s.balance_note.set("")
+    reload(mut s, mut cmds)
+    s.balance_result = .Some(Hint { text: done, ok: true })
+}
+
+priv fn start_fx_edit(mut s: State, mut cmds: ui.Cmds<Msg>, code: str) {
+    s.fx_code = code.clone()
+    s.fx_error = ""
+    s.fx_inverted = false
+    s.fx_prefill = ""
+    if find_fx(s, code) is .Some(fx) {
+        s.fx_inverted = bm.core.fx_display_inverted(fx.rate_num, fx.rate_den)
+        s.fx_prefill = bm.core.format_fx_edit_value(fx.rate_num, fx.rate_den)
+    }
+    s.fx_rate.set(s.fx_prefill.clone())
+    let page = ui.key("root").child("shell").child("scroll").child("page")
+    cmds.focus(page.child("rates").child("c_$code").child("edit").child("r").child("f").child("in"))
+}
+
+priv fn submit_fx(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std.sys.Clock } {
+    if s.fx_code.is_empty() { return }
+    // Saving without a change must not turn a rounded reading into a new rate.
+    if !s.fx_prefill.is_empty() && s.fx_rate.value.trim() == s.fx_prefill {
+        s.fx_code = ""
+        return
+    }
+    let saved = try {
+        let rate = bm.core.parse_fx_rate(s.fx_rate.value)?
+        let (num, den) = if s.fx_inverted { (rate.1, rate.0) } else { rate }
+        bm.store.set_fx_rate(s.fx_code, num, den, s.data.today, "app")?
+    } catch {
+        e => {
+            s.fx_error = bm.core.format_error(e)
+            return
+        }
+    }
+    s.fx_code = ""
+    s.fx_error = ""
+    reload(mut s, mut cmds)
+    if s.sync_ok {
+        show_toast(mut s, mut cmds, "Saved ${bm.core.format_fx_pair(saved.quote_currency, saved.base_currency, saved.rate_num, saved.rate_den)}", true)
+    }
+}
+
+priv fn open_currency(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    close_overlays(mut s)
+    s.modal = .Currency
+    s.currency_decimals_ix = 0u64
+    s.currency_code.set("")
+    s.currency_name.set("")
+    s.currency_symbol.set("")
+    s.currency_rate.set("")
+    cmds.focus(sheet_field("r1", "code"))
+}
+
+priv fn submit_currency(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std.sys.Clock } {
+    let code = s.currency_code.value.trim()
+    if code.is_empty() {
+        s.modal_error = "Enter a currency code, e.g. TRY."
+        return
+    }
+    let typed_name = s.currency_name.value.trim()
+    let typed_symbol = s.currency_symbol.value.trim()
+    let is_crypto = s.currency_decimals_ix == 2u64
+    let decimals: u8 = if s.currency_decimals_ix == 1u64 { 0u8 } else if is_crypto { 8u8 } else { 2u8 }
+    let added = try {
+        let rate = bm.core.parse_fx_rate(s.currency_rate.value)?
+        bm.store.add_currency_with_rate(
+            code,
+            decimals,
+            if is_crypto { "crypto" } else { "fiat" },
+            if typed_name.is_empty() { code } else { typed_name },
+            if typed_symbol.is_empty() { code } else { typed_symbol },
+            rate.0,
+            rate.1,
+            s.data.today,
+            "app",
+        )?
+    } catch {
+        e => {
+            s.modal_error = bm.core.format_error(e)
+            return
+        }
+    }
+    close_overlays(mut s)
+    reload(mut s, mut cmds)
+    if s.sync_ok { show_toast(mut s, mut cmds, "Added ${added.code}", true) }
+}
+
+// ---- Ledger ----
+
+/// Apply changed filters from the top of the list.
+priv fn refilter(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db } {
+    s.pending_void = 0i64
+    s.rows_limit = 250i64
+    reload_rows(mut s, mut cmds)
+}
+
+priv fn set_date_preset(mut s: State, preset: DatePreset) {
+    s.filter_preset = preset
+    if preset != .Custom { return }
+    // Start from this month rather than two empty fields.
+    if s.filter_from.value.trim().is_empty() {
+        let month: Option<(str, str)> = try { bm.core.month_bounds(s.data.today)? }
+        if month is .Some(m) { s.filter_from.set(m.0) }
+    }
+    if s.filter_to.value.trim().is_empty() { s.filter_to.set(s.data.today.clone()) }
+}
+
+priv fn void_entry(mut s: State, mut cmds: ui.Cmds<Msg>, tx_id: i64) needs { sql.Db, std.sys.Clock } {
+    s.pending_void = 0i64
+    let problem: Option<str> = try {
+        let _ = bm.store.void_transaction(tx_id, "voided in desktop app", "app")?
+        .None
+    } catch {
+        e => .Some(bm.core.format_error(e))
+    }
+    if problem is .Some(why) {
+        show_toast(mut s, mut cmds, why, false)
+        return
+    }
+    reload(mut s, mut cmds)
+    if s.sync_ok { show_toast(mut s, mut cmds, "Voided entry #$tx_id. It no longer counts.", true) }
+}
+
+// ---- Dispatch ----
+
+priv fn apply_edit(mut s: State, mut cmds: ui.Cmds<Msg>, field: Field, move change: ui.FieldChange) needs { sql.Db, std.sys.Clock } {
+    let _ = match field {
+        .Search => s.search.apply_change(change)
+        .FilterFrom => s.filter_from.apply_change(change)
+        .FilterTo => s.filter_to.apply_change(change)
+        .QuickAmount => s.quick_amount.apply_change(change)
+        .QuickReceived => s.quick_received.apply_change(change)
+        .QuickDate => s.quick_date.apply_change(change)
+        .QuickPayee => s.quick_payee.apply_change(change)
+        .QuickNote => s.quick_note.apply_change(change)
+        .QuickNewCategory => s.quick_new_cat.apply_change(change)
+        .AccountName => s.account_name.apply_change(change)
+        .AccountOpening => s.account_opening.apply_change(change)
+        .AccountInstitution => s.account_institution.apply_change(change)
+        .BalanceTarget => s.balance_target.apply_change(change)
+        .BalanceDate => s.balance_date.apply_change(change)
+        .BalanceNote => s.balance_note.apply_change(change)
+        .FxRate => s.fx_rate.apply_change(change)
+        .CurrencyCode => s.currency_code.apply_change(change)
+        .CurrencyName => s.currency_name.apply_change(change)
+        .CurrencySymbol => s.currency_symbol.apply_change(change)
+        .CurrencyRate => s.currency_rate.apply_change(change)
+    }
+    after_edit(mut s, mut cmds, field)
+}
+
+/// What follows from a field having changed.
+priv fn after_edit(mut s: State, mut cmds: ui.Cmds<Msg>, field: Field) needs { sql.Db, std.sys.Clock } {
+    match field {
+        .Search | .FilterFrom | .FilterTo => refilter(mut s, mut cmds)
+        .QuickAmount | .QuickReceived | .QuickDate => {
+            s.modal_error = ""
+            refresh_quick_hint(mut s)
+        }
+        .QuickNewCategory => s.quick_new_cat_error = ""
+        .BalanceTarget | .BalanceDate => s.balance_result = .None
+        .FxRate => s.fx_error = ""
+        _ => s.modal_error = ""
+    }
+}
+
+priv fn choose_id(mut s: State, mut cmds: ui.Cmds<Msg>, pick: Pick, id: i64) needs { sql.Db, std.sys.Clock } {
+    s.pick = .None
+    match pick {
+        .QuickAccount => s.quick_account_id = id
+        .QuickToAccount => {
+            // Picking the source as the destination swaps the two instead of clashing.
+            if quick_account(s) is .Some(from) && from.id == id {
+                if quick_to_account(s) is .Some(to) { s.quick_account_id = to.id }
+            }
+            s.quick_to_id = id
+        }
+        .QuickCategory => if s.quick_kind == .Income { s.quick_income_cat_id = id } else { s.quick_expense_cat_id = id }
+        .BalanceAccount => {
+            s.balance_account_id = id
+            s.balance_result = .None
+            let page = ui.key("root").child("shell").child("scroll").child("page")
+            cmds.focus(page.child("set").child("form").child("r2").child("target").child("in"))
+        }
+        _ => ()
+    }
+    refresh_quick_hint(mut s)
+}
+
+priv fn choose_code(mut s: State, pick: Pick, code: str) needs { sql.Db, std.sys.Clock } {
+    s.pick = .None
+    if pick == .AccountCurrency { s.account_currency = code.clone() }
+    if pick == .QuickCurrency {
+        // The account's own currency means "follow the account" again.
+        let own = match quick_account(s) { .Some(a) => a.currency == code, .None => false }
+        s.quick_currency = if own { "" } else { code.clone() }
+        refresh_quick_hint(mut s)
+    }
+}
+
+/// Pick up changes made by the command or an agent, and the start of a new day.
+priv fn sync_tick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std.sys.Clock } {
+    let rev: Option<i64> = try { bm.store.get_rev()? }
+    let .Some(now) = rev else {
+        s.sync_ok = false
+        return
+    }
+    if now == s.data.rev && s.sync_ok && bm.store.today_iso() == s.data.today { return }
+    reload(mut s, mut cmds)
+    refresh_quick_hint(mut s)
+}
+
+priv fn handle_update(
+    mut s: State,
+    move msg: Msg,
+    mut cmds: ui.Cmds<Msg>,
+) needs { sql.Db, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, ui.desktop.Host } {
+    match move msg {
+        Msg.Quit => cmds.quit()
+        Msg.SyncTick => sync_tick(mut s, mut cmds)
+        Msg.RefreshNow => {
+            reload(mut s, mut cmds)
+            refresh_agent_status(mut s)
+            if s.sync_ok { show_toast(mut s, mut cmds, "Ledger is up to date", true) }
+        }
+        Msg.Go { screen } => {
+            close_overlays(mut s)
+            s.screen = screen
+            s.pending_void = 0i64
+            s.fx_code = ""
+            s.chart_hover_ix = .None
+            if screen == .Agent { refresh_agent_status(mut s) }
+        }
+        Msg.Edit { field, change } => apply_edit(mut s, mut cmds, field, move change)
+        Msg.CloseModal => close_overlays(mut s)
+        Msg.TogglePick { pick } => {
+            s.pick = if s.pick == pick { .None } else { pick }
+            s.quick_new_cat_error = ""
+        }
+        Msg.ClosePick => {
+            s.pick = .None
+            s.quick_new_cat_error = ""
+        }
+        Msg.PickId { pick, id } => choose_id(mut s, mut cmds, pick, id)
+        Msg.PickCode { pick, code } => choose_code(mut s, pick, code)
+        Msg.ToastClose => s.toast = .None
+        Msg.ToastExpire { seq } => if s.toast is .Some(t) && t.seq == seq { s.toast = .None }
+
+        Msg.SetChartMode { ix } => {
+            s.chart_mode = if ix == 1u64 { .Cashflow } else { .NetWorth }
+            s.chart_hover_ix = .None
+        }
+        Msg.ChartHover { ix } => s.chart_hover_ix = ix
+
+        Msg.FilterAccount { account_id } => {
+            s.filter_account_id = account_id
+            s.screen = .Ledger
+            refilter(mut s, mut cmds)
+        }
+        Msg.FilterKind { ix } => {
+            s.filter_kind_ix = ix
+            refilter(mut s, mut cmds)
+        }
+        Msg.FilterDatePreset { ix } => {
+            set_date_preset(mut s, date_preset_from_ix(ix))
+            refilter(mut s, mut cmds)
+        }
+        Msg.ClearFilters => {
+            s.filter_account_id = 0i64
+            s.filter_kind_ix = 0u64
+            s.filter_preset = .All
+            s.filter_from.set("")
+            s.filter_to.set("")
+            s.search.set("")
+            refilter(mut s, mut cmds)
+        }
+        Msg.ShowMore => {
+            s.rows_limit += 250i64
+            reload_rows(mut s, mut cmds)
+        }
+        Msg.VoidAsk { tx_id } => s.pending_void = tx_id
+        Msg.VoidCancel => s.pending_void = 0i64
+        Msg.VoidConfirm { tx_id } => void_entry(mut s, mut cmds, tx_id)
+
+        Msg.QuickOpen => open_quick(mut s, mut cmds, .Spend)
+        Msg.QuickOpenBalance { account_id } => {
+            s.quick_account_id = account_id
+            open_quick(mut s, mut cmds, .Balance)
+        }
+        Msg.QuickSetKind { ix } => {
+            s.quick_kind = if ix == 1u64 { .Income } else if ix == 2u64 { .Transfer } else if ix == 3u64 { .Balance } else { .Spend }
+            s.pick = .None
+            s.modal_error = ""
+            refresh_quick_hint(mut s)
+        }
+        Msg.QuickAddCategory => add_quick_category(mut s, mut cmds)
+        Msg.QuickSubmit => submit_quick(mut s, mut cmds)
+
+        Msg.AccountOpen => open_account(mut s, mut cmds)
+        Msg.AccountType { ix } => s.account_type_ix = ix
+        Msg.AccountSubmit => submit_account(mut s, mut cmds)
+
+        Msg.BalanceSet => submit_balance(mut s, mut cmds, false)
+        Msg.BalanceReconcile => submit_balance(mut s, mut cmds, true)
+
+        Msg.FxEditStart { code } => start_fx_edit(mut s, mut cmds, code)
+        Msg.FxEditCancel => {
+            s.fx_code = ""
+            s.fx_error = ""
+        }
+        Msg.FxEditSave => submit_fx(mut s, mut cmds)
+        Msg.CurrencyOpen => open_currency(mut s, mut cmds)
+        Msg.CurrencyDecimals { ix } => s.currency_decimals_ix = ix
+        Msg.CurrencySubmit => submit_currency(mut s, mut cmds)
+
+        Msg.CopyPrompt { text, label } => {
+            s.pending_copy = .Some(text)
+            show_toast(mut s, mut cmds, "Copied $label", true)
+        }
+        Msg.RevealDb => {
+            try { ui.desktop.reveal_file(s.db_path)? } catch {
+                e => show_toast(mut s, mut cmds, "Could not show ${s.db_label} in Finder: $e", false)
+            }
+        }
+        Msg.InstallCli => link_cli(mut s, mut cmds)
+        Msg.InstallSkill => install_skill(mut s, mut cmds)
+    }
+}

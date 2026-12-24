@@ -1,0 +1,142 @@
+/// The agent side of the app: the `bloodmoney` command, the skill file, and prompts to copy.
+namespace bm.desktop
+
+priv const APP_CONTENTS: str = "/Applications/BloodMoney.app/Contents"
+
+priv fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? "."
+}
+
+priv fn executable_dir() -> str needs { std.sys.Env } {
+    match std.os.argv0_bytes() {
+        .Some(bytes) => std.path.parent(bytes.to_str() ?? "") ?? ""
+        .None => ""
+    }
+}
+
+/// The first of `candidates` that exists, or "".
+priv fn first_existing(candidates: Vec<str>) -> str needs { std.sys.Fs } {
+    for c in candidates {
+        if std.sys.Fs.exists(c) ?? false { return c.clone() }
+    }
+    ""
+}
+
+/// The skill file shipped with this build: in the app bundle, or in the source tree.
+priv fn bundled_skill() -> str needs { std.sys.Env, std.sys.Fs } {
+    let found: Vec<str> = []
+    let exe = executable_dir()
+    if !exe.is_empty() {
+        let contents = std.path.parent(exe) ?? ""
+        if !contents.is_empty() { found.push(std.path.join(contents, "Resources/SKILL.md")) }
+    }
+    found.push("$APP_CONTENTS/Resources/SKILL.md")
+    found.push("skills/bloodmoney/SKILL.md")
+    first_existing(found)
+}
+
+priv fn read_or_blank(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "" }
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+priv fn refresh_agent_status(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    let home = home_dir()
+    s.cli_path = std.path.join(home, ".local/bin/bloodmoney")
+    s.cli_linked = std.sys.Fs.exists(s.cli_path) ?? false
+    s.skill_path = std.path.join(home, ".config/opencode/skills/bloodmoney/SKILL.md")
+    s.cli_label = tilde(s.cli_path)
+    s.skill_label = tilde(s.skill_path)
+    s.db_label = tilde(s.db_path)
+    let installed = read_or_blank(s.skill_path)
+    let shipped = read_or_blank(bundled_skill())
+    s.skill_state = if installed.is_empty() {
+        .Missing
+    } else if !shipped.is_empty() && shipped != installed {
+        .Outdated
+    } else {
+        .Current
+    }
+}
+
+/// Point `~/.local/bin/bloodmoney` at the command shipped next to the app.
+priv fn link_cli(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let exe = executable_dir()
+    let found: Vec<str> = []
+    if !exe.is_empty() { found.push(std.path.join(exe, "bloodmoney")) }
+    found.push("$APP_CONTENTS/MacOS/bloodmoney")
+    let source = first_existing(found)
+    if source.is_empty() {
+        show_toast(mut s, mut cmds, "The bloodmoney command is missing next to the app. Reinstall BloodMoney.", false)
+        return
+    }
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args.push("-c")
+    // The app may have been started by a relative path; a link needs the absolute one.
+    cmd.args.push("d=$$(cd \"$$(dirname \"$$1\")\" && pwd) && mkdir -p \"$$(dirname \"$$2\")\" && ln -sfn \"$$d/bloodmoney\" \"$$2\"")
+    cmd.args.push("_")
+    cmd.args.push(source)
+    cmd.args.push(s.cli_path.clone())
+    let linked = try {
+        let _ = std.sys.Process.run(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } | std.sys.Nonzero { .. } => false
+    }
+    refresh_agent_status(mut s)
+    if linked && s.cli_linked {
+        show_toast(mut s, mut cmds, "Linked ${tilde(s.cli_path)}", true)
+    } else {
+        show_toast(mut s, mut cmds, "Could not link ${tilde(s.cli_path)}.", false)
+    }
+}
+
+priv fn install_skill(mut s: State, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    let text = read_or_blank(bundled_skill())
+    if text.is_empty() {
+        show_toast(mut s, mut cmds, "The skill file is missing from the app. Reinstall BloodMoney.", false)
+        return
+    }
+    let saved = try {
+        std.sys.Fs.make_dir_all(std.path.parent(s.skill_path) ?? ".")?
+        std.sys.write_text(s.skill_path, text)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    refresh_agent_status(mut s)
+    if saved {
+        show_toast(mut s, mut cmds, "Installed the OpenCode skill. Restart OpenCode to load it.", true)
+    } else {
+        show_toast(mut s, mut cmds, "Could not write ${tilde(s.skill_path)}.", false)
+    }
+}
+
+/// `path` with the home folder shortened to "~".
+priv fn tilde(path: str) -> str needs { std.sys.Env } {
+    let home = home_dir()
+    if home.len() > 1u64 && path.starts_with("$home/") { "~${path[home.len()..path.len()]}" } else { path.clone() }
+}
+
+// ---- Prompts to copy ----
+
+priv fn foreign_codes(s: State) -> str {
+    let out = ""
+    for c in s.data.currencies {
+        if c.code == s.data.overview.base_currency { continue }
+        if !out.is_empty() { out.push(", ") }
+        out.push(c.code)
+    }
+    out
+}
+
+priv fn rates_prompt(s: State) -> str {
+    let codes = foreign_codes(s)
+    let base = s.data.overview.base_currency.clone()
+    if codes.is_empty() { return "Check my BloodMoney currencies and exchange rates using the bloodmoney skill." }
+    "Look up current market exchange rates for $codes against $base and update my local BloodMoney ledger using the bloodmoney skill (`bloodmoney fx set <CODE> <RATE> --json`, where RATE is 1 <CODE> in $base), then show the updated rates and net worth."
+}
+
+priv fn summary_prompt() -> str {
+    "Check my BloodMoney balances, this month's cashflow, and average monthly spending using the bloodmoney skill."
+}

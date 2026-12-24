@@ -1,0 +1,12 @@
+Package {
+    name: "bm.cli"
+    entry: "bm.cli.main"
+    caps: [.Clock, .Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "bm.core", source: .Path { path: "../core" }, caps: [] }
+        Dep { name: "bm.store", source: .Path { path: "../store" }, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bm.present", source: .Path { path: "../present" }, caps: [] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

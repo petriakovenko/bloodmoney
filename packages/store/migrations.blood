@@ -1,0 +1,156 @@
+namespace bm.store
+
+/// Every schema change so far, oldest first. A ledger remembers the exact text it was built with
+/// and refuses to open when that text changes, so add a new entry here and never edit an old one.
+pub fn migrations() -> Vec<sql.Migration> {
+    [
+        sql.Migration {
+            version: 1i64,
+            name: "init_bloodmoney_v1",
+            up: """
+CREATE TABLE meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE currencies (
+    code TEXT PRIMARY KEY,
+    exponent INTEGER NOT NULL CHECK (exponent >= 0 AND exponent <= 18),
+    kind TEXT NOT NULL CHECK (kind IN ('fiat', 'crypto', 'other')),
+    name TEXT NOT NULL,
+    symbol TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    account_type TEXT NOT NULL CHECK (account_type IN ('asset', 'liability', 'income', 'expense', 'equity')),
+    currency TEXT NOT NULL REFERENCES currencies(code),
+    institution TEXT NOT NULL DEFAULT '',
+    last4 TEXT NOT NULL DEFAULT '',
+    system_role TEXT UNIQUE CHECK (system_role IS NULL OR system_role IN ('opening', 'balance_adjustment', 'fx_gain_loss')),
+    archived_at INTEGER,
+    created_at INTEGER NOT NULL,
+    UNIQUE (name, account_type)
+);
+
+CREATE TABLE categories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('income', 'expense')),
+    group_name TEXT NOT NULL DEFAULT '',
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    archived_at INTEGER,
+    UNIQUE (kind, name)
+);
+
+CREATE TABLE transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('spend', 'income', 'transfer', 'opening', 'adjustment', 'reversal')),
+    status TEXT NOT NULL DEFAULT 'posted' CHECK (status IN ('posted')),
+    date TEXT NOT NULL,
+    currency TEXT NOT NULL REFERENCES currencies(code),
+    payee TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'manual',
+    actor TEXT NOT NULL DEFAULT 'cli',
+    idempotency_key TEXT UNIQUE,
+    reverses_id INTEGER UNIQUE REFERENCES transactions(id),
+    recorded_at INTEGER NOT NULL
+);
+
+CREATE TABLE postings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    transaction_id INTEGER NOT NULL REFERENCES transactions(id),
+    line_no INTEGER NOT NULL CHECK (line_no > 0),
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    currency TEXT NOT NULL REFERENCES currencies(code),
+    amount_minor INTEGER NOT NULL CHECK (amount_minor <> 0),
+    base_amount_minor INTEGER NOT NULL CHECK (base_amount_minor <> 0),
+    category_id INTEGER REFERENCES categories(id),
+    reconciled_at INTEGER,
+    UNIQUE (transaction_id, line_no)
+);
+
+CREATE TABLE balance_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id),
+    currency TEXT NOT NULL REFERENCES currencies(code),
+    balance_minor INTEGER NOT NULL,
+    as_of TEXT NOT NULL,
+    as_of_tx_id INTEGER REFERENCES transactions(id),
+    adjustment_tx_id INTEGER UNIQUE REFERENCES transactions(id),
+    source TEXT NOT NULL CHECK (source IN ('manual', 'statement', 'opening')),
+    note TEXT NOT NULL DEFAULT '',
+    recorded_at INTEGER NOT NULL
+);
+
+CREATE TABLE fx_rates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    base_currency TEXT NOT NULL REFERENCES currencies(code),
+    quote_currency TEXT NOT NULL REFERENCES currencies(code),
+    rate_num INTEGER NOT NULL CHECK (rate_num > 0),
+    rate_den INTEGER NOT NULL CHECK (rate_den > 0),
+    as_of TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'manual',
+    recorded_at INTEGER NOT NULL,
+    CHECK (base_currency <> quote_currency)
+);
+
+CREATE INDEX idx_postings_account ON postings(account_id, transaction_id);
+CREATE INDEX idx_postings_tx ON postings(transaction_id);
+CREATE INDEX idx_postings_category ON postings(category_id);
+CREATE INDEX idx_transactions_date ON transactions(date, id);
+CREATE INDEX idx_snapshots_account ON balance_snapshots(account_id, id);
+CREATE INDEX idx_fx_lookup ON fx_rates(base_currency, quote_currency, as_of, id);
+
+CREATE TRIGGER trg_postings_no_delete
+BEFORE DELETE ON postings
+BEGIN
+    SELECT RAISE(ABORT, 'bloodmoney: postings are append-only');
+END;
+
+CREATE TRIGGER trg_transactions_no_delete
+BEFORE DELETE ON transactions
+BEGIN
+    SELECT RAISE(ABORT, 'bloodmoney: transactions are append-only');
+END;
+
+CREATE TRIGGER trg_snapshots_no_delete
+BEFORE DELETE ON balance_snapshots
+BEGIN
+    SELECT RAISE(ABORT, 'bloodmoney: balance snapshots are append-only');
+END;
+""",
+        },
+        sql.Migration {
+            version: 2i64,
+            name: "refuse_updates",
+            up: """
+CREATE TRIGGER trg_postings_no_mutate
+BEFORE UPDATE ON postings
+WHEN OLD.transaction_id <> NEW.transaction_id
+  OR OLD.line_no <> NEW.line_no
+  OR OLD.account_id <> NEW.account_id
+  OR OLD.currency <> NEW.currency
+  OR OLD.amount_minor <> NEW.amount_minor
+  OR OLD.base_amount_minor <> NEW.base_amount_minor
+BEGIN
+    SELECT RAISE(ABORT, 'bloodmoney: posting amounts and accounts are immutable');
+END;
+
+CREATE TRIGGER trg_transactions_no_mutate
+BEFORE UPDATE ON transactions
+BEGIN
+    SELECT RAISE(ABORT, 'bloodmoney: posted transactions are immutable');
+END;
+
+CREATE TRIGGER trg_snapshots_no_mutate
+BEFORE UPDATE ON balance_snapshots
+BEGIN
+    SELECT RAISE(ABORT, 'bloodmoney: balance snapshots are immutable');
+END;
+""",
+        }
+    ]
+}

@@ -1,0 +1,814 @@
+namespace bm.core
+
+pub const VERSION: str = "0.1.0"
+
+pub fn version() -> str {
+    VERSION
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    NotInitialized { path: str }
+    AccountNotFound { selector: str }
+    AccountArchived { name: str }
+    CategoryNotFound { selector: str }
+    CurrencyNotFound { code: str }
+    InvalidAmount { raw: str }
+    AmountOverflow
+    InvalidDate { raw: str }
+    InvalidAccountType { raw: str }
+    InvalidCategoryKind { raw: str }
+    SameAccountTransfer
+    AmbiguousSelector { kind: str, selector: str, candidates: str }
+    AlreadyVoided { tx_id: i64 }
+    TransactionNotFound { id: i64 }
+    ReconcileMismatch { account: str, book: str, statement: str, diff: str }
+    FxRateMissing { from_currency: str, to_currency: str }
+    DuplicateName { kind: str, name: str }
+    BaseCurrencyLocked { base: str, requested: str }
+    IdempotencyConflict { key: str, tx_id: i64 }
+    InvalidTxKind { raw: str }
+    InvalidInput { detail: str }
+    Storage { detail: str }
+}
+
+pub fn format_error(e: Error) -> str {
+    match e {
+        Error.NotInitialized { path } => "No ledger at $path. Create one with `bloodmoney init`."
+        Error.AccountNotFound { selector } => "Account not found: $selector"
+        Error.AccountArchived { name } => "Account is archived: $name"
+        Error.CategoryNotFound { selector } => "Category not found: $selector"
+        Error.CurrencyNotFound { code } => "Currency not found: $code"
+        Error.InvalidAmount { raw } => if raw.is_empty() { "Enter a valid positive amount (e.g. 42.50)." } else { "Invalid amount: $raw" }
+        Error.AmountOverflow => "Amount is too large."
+        Error.InvalidDate { raw } => "Invalid date '$raw' (use YYYY-MM-DD)."
+        Error.InvalidAccountType { raw } => "Invalid account type '$raw' (use asset or liability)."
+        Error.InvalidCategoryKind { raw } => "Invalid kind '$raw' (use expense or income)."
+        Error.SameAccountTransfer => "Choose two different accounts for a transfer."
+        Error.AmbiguousSelector { kind, selector, candidates } => "Ambiguous $kind '$selector' — matches: $candidates"
+        Error.AlreadyVoided { tx_id } => "Transaction #$tx_id is already voided, or is itself the void of another one."
+        Error.TransactionNotFound { id } => "Transaction #$id was not found."
+        Error.ReconcileMismatch { account, book, statement, diff } => "$account does not match the statement: the ledger says $book, the statement says $statement (difference $diff)."
+        Error.FxRateMissing { from_currency, to_currency } => "No exchange rate set for $from_currency to $to_currency."
+        Error.DuplicateName { kind, name } => "A $kind named '$name' already exists."
+        Error.BaseCurrencyLocked { base, requested } => "This ledger already uses $base as its base currency; it can't be changed to $requested."
+        Error.IdempotencyConflict { key, tx_id } => "Idempotency key '$key' already belongs to transaction #$tx_id, which records something else."
+        Error.InvalidTxKind { raw } => "Invalid kind '$raw' (use spend, income, transfer, opening, adjustment or reversal)."
+        Error.InvalidInput { detail } => detail.clone()
+        Error.Storage { detail } => "Database error: $detail"
+    }
+}
+
+/// Where the ledger lives: `BLOODMONEY_DB` when set, else the user's Application Support folder.
+pub fn ledger_path(env_override: Option<str>, home: Option<str>) -> str {
+    match env_override {
+        .Some(p) if !p.trim().is_empty() => p.trim()
+        _ => std.path.join(home ?? ".", "Library/Application Support/BloodMoney/ledger.sqlite")
+    }
+}
+
+pub fn gcd_i64(a: i64, b: i64) -> i64 {
+    let x = if a < 0i64 { -a } else { a }
+    let y = if b < 0i64 { -b } else { b }
+    loop (u: i64 = x, v: i64 = y) {
+        if v == 0i64 { break if u == 0i64 { 1i64 } else { u } }
+        continue(v, u % v)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum AccountType {
+    Asset
+    Liability
+    Income
+    Expense
+    Equity
+}
+
+pub fn AccountType.as_str(t: AccountType) -> str {
+    match t {
+        .Asset => "asset"
+        .Liability => "liability"
+        .Income => "income"
+        .Expense => "expense"
+        .Equity => "equity"
+    }
+}
+
+pub fn AccountType.parse(raw: str) -> AccountType fails { Error } {
+    let s = raw.trim()
+    if s == "asset" || s == "Asset" { .Asset }
+    else if s == "liability" || s == "Liability" { .Liability }
+    else if s == "income" || s == "Income" { .Income }
+    else if s == "expense" || s == "Expense" { .Expense }
+    else if s == "equity" || s == "Equity" { .Equity }
+    else { fail Error.InvalidAccountType { raw: s } }
+}
+
+@derive(Copy, Eq, Show)
+pub enum TxKind {
+    Spend
+    Income
+    Transfer
+    Opening
+    Adjustment
+    Reversal
+}
+
+pub fn TxKind.as_str(k: TxKind) -> str {
+    match k {
+        .Spend => "spend"
+        .Income => "income"
+        .Transfer => "transfer"
+        .Opening => "opening"
+        .Adjustment => "adjustment"
+        .Reversal => "reversal"
+    }
+}
+
+pub fn TxKind.parse(raw: str) -> TxKind fails { Error } {
+    let s = raw.trim()
+    if s == "spend" || s == "expense" { .Spend }
+    else if s == "income" { .Income }
+    else if s == "transfer" { .Transfer }
+    else if s == "opening" { .Opening }
+    else if s == "adjustment" || s == "reconcile" { .Adjustment }
+    else if s == "reversal" { .Reversal }
+    else { fail Error.InvalidTxKind { raw: s } }
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Currency {
+    pub code: str
+    pub exponent: u8
+    pub kind: str
+    pub name: str
+    pub symbol: str
+}
+
+pub fn default_currencies() -> Vec<Currency> {
+    [
+        Currency { code: "USD", exponent: 2u8, kind: "fiat", name: "US Dollar", symbol: "$" },
+        Currency { code: "EUR", exponent: 2u8, kind: "fiat", name: "Euro", symbol: "€" },
+        Currency { code: "RSD", exponent: 2u8, kind: "fiat", name: "Serbian Dinar", symbol: "RSD" },
+        Currency { code: "USDT", exponent: 2u8, kind: "crypto", name: "Tether USD", symbol: "USDT" },
+        Currency { code: "GBP", exponent: 2u8, kind: "fiat", name: "British Pound", symbol: "£" },
+        Currency { code: "CHF", exponent: 2u8, kind: "fiat", name: "Swiss Franc", symbol: "CHF" },
+        Currency { code: "BTC", exponent: 8u8, kind: "crypto", name: "Bitcoin", symbol: "₿" },
+    ]
+}
+
+pub fn currency_symbol_prefix(code: str) -> bool {
+    code == "USD" || code == "EUR" || code == "GBP" || code == "BTC"
+}
+
+pub fn pow10_i64(exp: u8) -> i64 fails { Error } {
+    if exp > 18u8 { fail Error.AmountOverflow }
+    loop (i: u8 = 0u8, acc: i64 = 1i64) {
+        if i >= exp { break acc }
+        continue(i + 1u8, acc * 10i64)
+    }
+}
+
+/// Joins the digit groups of an integer part ("1 234", "1,234,567"); refuses uneven groups.
+priv fn join_digit_groups(raw: str, group: str) -> Option<str> {
+    let parts = raw.replace(group, " ").split(" ")
+    let out = ""
+    for i in 0u64..parts.len() {
+        let part = parts[i]
+        for j in 0u64..part.len() {
+            if part.byte(j) < 48u8 || part.byte(j) > 57u8 { return .None }
+        }
+        let even = if i == 0u64 { !part.is_empty() && part.len() <= 3u64 } else { part.len() == 3u64 }
+        if parts.len() > 1u64 && !even { return .None }
+        out.push(part)
+    }
+    .Some(out)
+}
+
+/// Rewrites an amount as people type or paste it ("1,234.50", "1 234,50", "42,50") into a plain
+/// decimal string. One comma before exactly three digits ("1,234") means thousands when the
+/// currency has fewer than three decimals, and is refused as ambiguous when it has more.
+priv fn plain_decimal(raw: str, exponent: u8) -> str fails { Error } {
+    let s = raw.trim().replace("\u{a0}", " ").replace("\u{202f}", " ")
+    let signed = s.starts_with("-") || s.starts_with("+")
+    let body = if signed { s[1u64..s.len()].clone() } else { s.clone() }
+    let dots = body.count(".")
+    let commas = body.count(",")
+    let last_dot = body.rfind(".") ?? 0u64
+    let last_comma = body.rfind(",") ?? 0u64
+    let comma_thousands = commas == 1u64
+        && last_comma > 0u64
+        && last_comma <= 3u64
+        && body.len() - last_comma == 4u64
+        && !body.starts_with("0")
+    if dots == 0u64 && comma_thousands && exponent >= 3u8 {
+        fail Error.InvalidAmount { raw: "$s is ambiguous, use a dot for decimals and no thousands separator" }
+    }
+    let point = if dots > 0u64 && commas > 0u64 {
+        if last_dot > last_comma { "." } else { "," }
+    } else if dots == 1u64 {
+        "."
+    } else if commas == 1u64 && !comma_thousands {
+        ","
+    } else {
+        ""
+    }
+    let cut = if point == "." { last_dot } else if point == "," { last_comma } else { body.len() }
+    let group = if point == "," || (point.is_empty() && dots > 0u64) { "." } else { "," }
+    let whole = match join_digit_groups(body[0u64..cut], group) {
+        .Some(w) => w
+        .None => fail Error.InvalidAmount { raw: s }
+    }
+    let frac = if cut < body.len() { body[(cut + 1u64)..body.len()].clone() } else { "" }
+    for i in 0u64..frac.len() {
+        if frac.byte(i) < 48u8 || frac.byte(i) > 57u8 { fail Error.InvalidAmount { raw: s } }
+    }
+    if whole.is_empty() && frac.is_empty() { fail Error.InvalidAmount { raw: s } }
+    let out = if s.starts_with("-") { "-" } else { "" }
+    out.push(if whole.is_empty() { "0" } else { whole })
+    if !frac.is_empty() {
+        out.push(".")
+        out.push(frac)
+    }
+    out
+}
+
+/// Parse an amount ("42.50", "42,50", "1,234.50", "-123.45") into exact integer minor units.
+/// Rejects more fractional digits than `exponent`, blanks, and overflow.
+pub fn parse_minor(raw: str, exponent: u8) -> i64 fails { Error } {
+    let plain = plain_decimal(raw, exponent)?
+    let dec = try {
+        decimal.Decimal.parse_exact(plain)?
+    } catch {
+        _ => fail Error.InvalidAmount { raw: raw.trim() }
+    }
+    if dec.scale() > exponent {
+        fail Error.InvalidAmount { raw: "${raw.trim()} (at most $exponent decimal places)" }
+    }
+    let scale_factor = decimal.Decimal.from_i64(pow10_i64(exponent)?)
+    let scaled = try {
+        decimal.Decimal.checked_mul(dec, scale_factor)?
+    } catch {
+        _ => fail Error.AmountOverflow
+    }
+    try {
+        scaled.to_i64_trunc()?
+    } catch {
+        _ => fail Error.AmountOverflow
+    }
+}
+
+/// Parse a user-entered FX rate into a reduced positive rational `(num, den)`.
+/// Supports decimals ("1.08", "0.0092", "117,05") and fractions ("1/109").
+pub fn parse_fx_rate(raw: str) -> (i64, i64) fails { Error } {
+    let s = raw.trim()
+    let bad = Error.InvalidInput { detail: "Enter a positive exchange rate, e.g. 1.08 or 1/109 (got '$s')." }
+    if s.contains("/") {
+        let parts = s.split("/")
+        if parts.len() != 2u64 { fail bad }
+        let num = try { std.num.parse_i64(parts[0].trim())? } catch { _ => fail bad }
+        let den = try { std.num.parse_i64(parts[1].trim())? } catch { _ => fail bad }
+        if num <= 0i64 || den <= 0i64 { fail bad }
+        let g = gcd_i64(num, den)
+        return (num / g, den / g)
+    }
+    let plain = try { plain_decimal(s, MAX_RATE_DP)? } catch { _ => fail bad }
+    let dp = if plain.contains(".") { plain.len() - 1u64 - (plain.find(".") ?? 0u64) } else { 0u64 }
+    if dp > MAX_RATE_DP.to_u64() { fail bad }
+    let num = try { parse_minor(plain, dp.to_u8())? } catch { _ => fail bad }
+    if num <= 0i64 { fail bad }
+    let den = pow10_i64(dp.to_u8())?
+    let g = gcd_i64(num, den)
+    (num / g, den / g)
+}
+
+/// Most decimal places accepted in a typed exchange rate.
+priv const MAX_RATE_DP: u8 = 12u8
+
+/// True when the quote currency is worth less than 0.1 of the base currency (e.g. RSD vs USD),
+/// so people read and edit it as "1 BASE = N QUOTE" (e.g. "1 USD = 109.00 RSD").
+pub fn fx_display_inverted(rate_num: i64, rate_den: i64) -> bool {
+    if rate_num <= 0i64 || rate_den <= 0i64 { return false }
+    rate_num < (rate_den / 10i64)
+}
+
+/// A rational rate as a decimal with at least two and at most `max_dp` decimal places.
+priv fn rate_decimal(rate_num: i64, rate_den: i64, max_dp: u8) -> str {
+    let num = decimal.Decimal.from_i64(rate_num)
+    let den = decimal.Decimal.from_i64(rate_den)
+    let q_opt: Option<decimal.Decimal> = try {
+        decimal.Decimal.div_rounded(num, den, max_dp, .HalfEven)?
+    }
+    let txt = match q_opt {
+        .Some(q) => q.to_str()
+        .None => return "$rate_num/$rate_den"
+    }
+    let at = txt.find(".") ?? txt.len()
+    let whole = txt[0u64..at].clone()
+    let frac = if at < txt.len() { txt[(at + 1u64)..txt.len()].clone() } else { "" }
+    let keep = frac.len()
+    while keep > 2u64 && frac.byte(keep - 1u64) == 48u8 { keep -= 1u64 }
+    let out = whole
+    out.push(".")
+    out.push(frac[0u64..keep])
+    while keep < 2u64 {
+        out.push("0")
+        keep += 1u64
+    }
+    out
+}
+
+/// Format an exact rational FX rate for reading: four decimals, eight for tiny rates.
+pub fn format_fx_decimal(rate_num: i64, rate_den: i64) -> str {
+    if rate_num <= 0i64 || rate_den <= 0i64 { return "0" }
+    rate_decimal(rate_num, rate_den, if fx_display_inverted(rate_num, rate_den) { 8u8 } else { 4u8 })
+}
+
+/// Prefill for editing a rate, in the SAME direction as `format_fx_pair` and with every digit the
+/// user could have typed, so saving it unchanged keeps the rate.
+pub fn format_fx_edit_value(rate_num: i64, rate_den: i64) -> str {
+    if rate_num <= 0i64 || rate_den <= 0i64 { return "" }
+    if fx_display_inverted(rate_num, rate_den) {
+        rate_decimal(rate_den, rate_num, 8u8)
+    } else {
+        rate_decimal(rate_num, rate_den, 8u8)
+    }
+}
+
+/// Human-friendly rate summary (e.g. "1 EUR = 1.08 USD" or "1 USD = 109.00 RSD").
+pub fn format_fx_pair(quote: str, base: str, rate_num: i64, rate_den: i64) -> str {
+    if rate_num <= 0i64 || rate_den <= 0i64 { return "1 $quote = ? $base" }
+    if fx_display_inverted(rate_num, rate_den) {
+        "1 $base = ${group_thousands(format_fx_decimal(rate_den, rate_num))} $quote"
+    } else {
+        "1 $quote = ${group_thousands(format_fx_decimal(rate_num, rate_den))} $base"
+    }
+}
+
+/// "95000.00" as "95,000.00".
+priv fn group_thousands(decimal_text: str) -> str {
+    let at = decimal_text.find(".") ?? decimal_text.len()
+    let whole = try { std.num.parse_u64(decimal_text[0u64..at])? } catch {
+        std.Overflow { .. } | std.Malformed { .. } => return decimal_text.clone()
+    }
+    "${format_u64_commas(whole)}${decimal_text[at..decimal_text.len()]}"
+}
+
+pub fn validate_currency_code(raw: str) -> str fails { Error } {
+    let s = raw.trim()
+    if s.len() < 2u64 || s.len() > 8u64 {
+        fail Error.InvalidInput { detail: "Currency code must be 2 to 8 letters or digits." }
+    }
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        let c = s.byte(i)
+        if c >= 97u8 && c <= 122u8 {
+            out.push_byte(c - 32u8)
+        } else if (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) {
+            out.push_byte(c)
+        } else {
+            fail Error.InvalidInput { detail: "Currency code may only contain Latin letters and digits." }
+        }
+    }
+    out.to_str() ?? s
+}
+
+/// Convert `amount_minor` from one currency (with `from_exp`) to another (with `to_exp`)
+/// using an exact rational rate: `1 unit of from_currency = rate_num / rate_den units of to_currency`.
+pub fn convert_minor(
+    amount_minor: i64,
+    from_exp: u8,
+    to_exp: u8,
+    rate_num: i64,
+    rate_den: i64,
+) -> i64 fails { Error } {
+    if rate_num <= 0i64 || rate_den <= 0i64 {
+        fail Error.InvalidAmount { raw: "non-positive fx rate" }
+    }
+    if amount_minor == 0i64 { return 0i64 }
+    let amt = try {
+        decimal.Decimal.from_i64_scale(amount_minor, from_exp)?
+    } catch {
+        _ => fail Error.AmountOverflow
+    }
+    let num = decimal.Decimal.from_i64(rate_num)
+    let den = decimal.Decimal.from_i64(rate_den)
+    let prod = try {
+        decimal.Decimal.checked_mul(amt, num)?
+    } catch {
+        _ => fail Error.AmountOverflow
+    }
+    let converted = try {
+        decimal.Decimal.div_rounded(prod, den, to_exp, .HalfEven)?
+    } catch {
+        _ => fail Error.AmountOverflow
+    }
+    let factor = decimal.Decimal.from_i64(pow10_i64(to_exp)?)
+    let scaled = try {
+        decimal.Decimal.checked_mul(converted, factor)?
+    } catch {
+        _ => fail Error.AmountOverflow
+    }
+    try {
+        scaled.to_i64_trunc()?
+    } catch {
+        _ => fail Error.AmountOverflow
+    }
+}
+
+/// Exact decimal string for minor units (no commas, no symbol): e.g. `512040, 2 -> "5120.40"`.
+pub fn format_minor(minor: i64, exponent: u8) -> str {
+    let neg = minor < 0i64
+    let abs_u: u64 = if neg {
+        if minor == std.i64.MIN {
+            9223372036854775808u64
+        } else {
+            (-minor).to_u64()
+        }
+    } else {
+        minor.to_u64()
+    }
+    if exponent == 0u8 {
+        let out = ""
+        if neg { out.push("-") }
+        std.text.push_u64(mut out, abs_u)
+        return out
+    }
+    let div_u: u64 = loop (i: u8 = 0u8, acc: u64 = 1u64) {
+        if i >= exponent { break acc }
+        continue(i + 1u8, acc * 10u64)
+    }
+    let whole = abs_u / div_u
+    let frac = abs_u % div_u
+    let out = ""
+    if neg { out.push("-") }
+    std.text.push_u64(mut out, whole)
+    out.push(".")
+    let frac_str = ""
+    std.text.push_u64(mut frac_str, frac)
+    let pad = if frac_str.len() < exponent.to_u64() {
+        exponent.to_u64() - frac_str.len()
+    } else {
+        0u64
+    }
+    for _ in 0u64..pad {
+        out.push("0")
+    }
+    out.push(frac_str)
+    out
+}
+
+pub fn format_u64_commas(n: u64) -> str {
+    let raw = ""
+    std.text.push_u64(mut raw, n)
+    let len = raw.len()
+    if len <= 3u64 { return raw }
+    let out = ""
+    let i: u64 = 0u64
+    while i < len {
+        if i > 0u64 && (len - i) % 3u64 == 0u64 {
+            out.push(",")
+        }
+        out.push(raw[i..(i + 1u64)])
+        i += 1u64
+    }
+    out
+}
+
+/// Human-friendly money formatting with thousand separators and symbol/code.
+/// E.g. `512040, "USD", 2, "$" -> "$5,120.40"`, `-4200, "EUR", 2, "€" -> "-€42.00"`, `1250000, "RSD", 2, "RSD" -> "12,500.00 RSD"`.
+pub fn format_money(minor: i64, code: str, exponent: u8, symbol: str) -> str {
+    let neg = minor < 0i64
+    let abs_u: u64 = if neg {
+        if minor == std.i64.MIN {
+            9223372036854775808u64
+        } else {
+            (-minor).to_u64()
+        }
+    } else {
+        minor.to_u64()
+    }
+    let num = ""
+    if exponent == 0u8 {
+        num = format_u64_commas(abs_u)
+    } else {
+        let div_u: u64 = loop (i: u8 = 0u8, acc: u64 = 1u64) {
+            if i >= exponent { break acc }
+            continue(i + 1u8, acc * 10u64)
+        }
+        let whole = abs_u / div_u
+        let frac = abs_u % div_u
+        num = format_u64_commas(whole)
+        num.push(".")
+        let frac_str = ""
+        std.text.push_u64(mut frac_str, frac)
+        let pad = if frac_str.len() < exponent.to_u64() {
+            exponent.to_u64() - frac_str.len()
+        } else {
+            0u64
+        }
+        for _ in 0u64..pad {
+            num.push("0")
+        }
+        num.push(frac_str)
+    }
+    let sym = if symbol.is_empty() { code } else { symbol }
+    let out = ""
+    if neg { out.push("-") }
+    if currency_symbol_prefix(code) {
+        out.push(sym)
+        out.push(num)
+    } else {
+        out.push(num)
+        out.push(" ")
+        out.push(sym)
+    }
+    out
+}
+
+pub fn format_signed_money(minor: i64, code: str, exponent: u8, symbol: str) -> str {
+    if minor > 0i64 {
+        let s = "+"
+        s.push(format_money(minor, code, exponent, symbol))
+        s
+    } else {
+        format_money(minor, code, exponent, symbol)
+    }
+}
+
+/// Validate and normalize an ISO YYYY-MM-DD date string.
+pub fn validate_date(raw: str) -> str fails { Error } {
+    let s = raw.trim()
+    let d = try {
+        std.time.parse_date(s)?
+    } catch {
+        _ => fail Error.InvalidDate { raw: s }
+    }
+    std.time.format_date(d)
+}
+
+/// Convert wall-clock nanoseconds (UTC) to ISO YYYY-MM-DD date string.
+pub fn date_from_wall_ns(ns: i64) -> str {
+    let ts = std.time.Timestamp { ns }
+    let dt = std.time.utc(ts)
+    std.time.format_date(dt.date)
+}
+
+/// Return (month_start, month_end) ISO strings for the month containing `iso_date`.
+pub fn month_bounds(iso_date: str) -> (str, str) fails { Error } {
+    let d = try {
+        std.time.parse_date(iso_date.trim())?
+    } catch {
+        _ => fail Error.InvalidDate { raw: iso_date.clone() }
+    }
+    let last_day = std.time.days_in_month(d.year, d.month)
+    let first = try {
+        std.time.date(d.year, d.month, 1u8)?
+    } catch {
+        _ => fail Error.InvalidDate { raw: iso_date.clone() }
+    }
+    let last = try {
+        let ld = std.time.Day.check(last_day) ?? std.time.Day(28u8)
+        std.time.date(d.year, d.month, ld)?
+    } catch {
+        _ => fail Error.InvalidDate { raw: iso_date.clone() }
+    }
+    (std.time.format_date(first), std.time.format_date(last))
+}
+
+pub fn checked_add_i64(a: i64, b: i64) -> i64 fails { Error } {
+    if b > 0i64 && a > std.i64.MAX - b { fail Error.AmountOverflow }
+    if b < 0i64 && a < std.i64.MIN - b { fail Error.AmountOverflow }
+    a + b
+}
+
+pub fn checked_sub_i64(a: i64, b: i64) -> i64 fails { Error } {
+    if b < 0i64 && a > std.i64.MAX + b { fail Error.AmountOverflow }
+    if b > 0i64 && a < std.i64.MIN + b { fail Error.AmountOverflow }
+    a - b
+}
+
+/// Lowercase of one Unicode scalar for the scripts people name accounts and categories in:
+/// Latin (with Latin-1 and Latin Extended-A), Greek and Cyrillic. Everything else is unchanged.
+priv fn lower_scalar(c: u32) -> u32 {
+    if c >= 0x41u32 && c <= 0x5Au32 { return c + 32u32 }
+    if c < 0xC0u32 { return c }
+    if c <= 0xDEu32 { return if c == 0xD7u32 { c } else { c + 32u32 } }
+    if c >= 0x100u32 && c <= 0x17Fu32 {
+        // Case pairs start on an even code point, except in 0x139..0x148 and 0x179..0x17E.
+        let odd_pairs = (c >= 0x139u32 && c <= 0x148u32) || (c >= 0x179u32 && c <= 0x17Eu32)
+        if c == 0x130u32 || c == 0x131u32 || c == 0x138u32 || c == 0x149u32 || c == 0x17Fu32 { return c }
+        if c == 0x178u32 { return 0xFFu32 }
+        let upper = if odd_pairs { c % 2u32 == 1u32 } else { c % 2u32 == 0u32 }
+        return if upper { c + 1u32 } else { c }
+    }
+    if c >= 0x391u32 && c <= 0x3A9u32 && c != 0x3A2u32 { return c + 32u32 }
+    if c >= 0x400u32 && c <= 0x40Fu32 { return c + 80u32 }
+    if c >= 0x410u32 && c <= 0x42Fu32 { return c + 32u32 }
+    if c >= 0x48Au32 && c <= 0x4BFu32 && c % 2u32 == 0u32 { return c + 1u32 }
+    c
+}
+
+/// Case-folds a name for comparing and searching, Cyrillic and accented Latin included.
+pub fn str_to_lower(s: str) -> str {
+    let out = std.text.with_capacity(s.len())
+    for c in std.text.chars(s) {
+        out.push_scalar(lower_scalar(c))
+    }
+    out
+}
+
+pub fn str_contains_ci(haystack: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    str_to_lower(haystack).contains(str_to_lower(needle))
+}
+
+// ---- Shared DTOs for Store, CLI JSON, and Present ----
+
+@derive(std.Json, Eq, Show)
+pub struct AccountInfo {
+    pub id: i64
+    pub name: str
+    pub account_type: str
+    pub currency: str
+    pub exponent: u8
+    pub symbol: str
+    pub institution: str
+    pub last4: str
+    pub archived: bool
+    pub balance_minor: i64
+    pub base_balance_minor: i64
+    pub last_reconciled_at: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CategoryInfo {
+    pub id: i64
+    pub name: str
+    pub kind: str
+    pub group_name: str
+    pub account_id: i64
+    pub archived: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BalancesReport {
+    pub as_of: str
+    pub base_currency: str
+    pub base_exponent: u8
+    pub base_symbol: str
+    pub accounts: Vec<AccountInfo>
+    pub assets_base_minor: i64
+    pub liabilities_base_minor: i64
+    pub net_worth_base_minor: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TxItem {
+    pub id: i64
+    pub date: str
+    pub kind: str
+    pub status: str
+    pub amount_minor: i64
+    pub currency: str
+    pub exponent: u8
+    pub symbol: str
+    pub base_amount_minor: i64
+    pub base_currency: str
+    pub account_id: i64
+    pub account_name: str
+    pub to_account_id: i64
+    pub to_account_name: str
+    pub to_amount_minor: i64
+    pub to_currency: str
+    pub to_exponent: u8
+    pub to_symbol: str
+    pub category_id: i64
+    pub category_name: str
+    pub payee: str
+    pub note: str
+    pub source: str
+    pub actor: str
+    pub reconciled: bool
+    pub voided: bool
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BalanceSetResult {
+    pub changed: bool
+    pub dry_run: bool
+    pub account_id: i64
+    pub account_name: str
+    pub currency: str
+    pub exponent: u8
+    pub symbol: str
+    pub previous_minor: i64
+    pub target_minor: i64
+    pub delta_minor: i64
+    pub adjustment_tx_id: i64
+    pub snapshot_id: i64
+    pub date: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReconcileResult {
+    pub matched: bool
+    pub account_id: i64
+    pub account_name: str
+    pub currency: str
+    pub exponent: u8
+    pub symbol: str
+    pub book_minor: i64
+    pub statement_minor: i64
+    pub delta_minor: i64
+    pub reconciled_count: i64
+    pub snapshot_id: i64
+    pub as_of: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MonthlyAvgReport {
+    /// First and last month averaged, "YYYY-MM"; both empty when nothing is recorded.
+    pub from_month: str
+    pub to_month: str
+    /// True when only the current, unfinished month has activity.
+    pub partial: bool
+    pub base_currency: str
+    pub base_exponent: u8
+    pub base_symbol: str
+    pub months_counted: i64
+    pub total_expense_minor: i64
+    pub total_income_minor: i64
+    pub avg_monthly_expense_minor: i64
+    pub avg_monthly_income_minor: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CashflowReport {
+    pub from: str
+    pub to: str
+    pub base_currency: str
+    pub base_exponent: u8
+    pub base_symbol: str
+    pub income_minor: i64
+    pub expense_minor: i64
+    pub net_minor: i64
+    pub adjustment_minor: i64
+    pub tx_count: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CategoryReportRow {
+    pub category_id: i64
+    pub category_name: str
+    pub group_name: str
+    pub amount_minor: i64
+    pub share_bps: i64
+    pub tx_count: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct CategoryReport {
+    pub from: str
+    pub to: str
+    pub kind: str
+    pub base_currency: str
+    pub base_exponent: u8
+    pub base_symbol: str
+    pub total_minor: i64
+    pub rows: Vec<CategoryReportRow>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FxRateInfo {
+    pub id: i64
+    pub base_currency: str
+    pub quote_currency: str
+    pub rate_num: i64
+    pub rate_den: i64
+    pub as_of: str
+    pub source: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DailyChartPoint {
+    pub date: str
+    pub net_worth_minor: i64
+    pub income_minor: i64
+    pub expense_minor: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StatusInfo {
+    pub version: str
+    pub db_path: str
+    pub ledger_name: str
+    pub base_currency: str
+    pub today: str
+    pub rev: i64
+    pub account_count: i64
+    pub category_count: i64
+    pub tx_count: i64
+    pub unreconciled_count: i64
+}
