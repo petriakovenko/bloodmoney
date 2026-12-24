@@ -431,17 +431,23 @@ priv fn run_command(a: Args, db_path: str) -> u8 needs { sql.Db, sql.sqlite.Sqli
     }
 }
 
-/// The skill installed for OpenCode, or the copy next to a source checkout.
+/// The skill shipped with the app, else a copy installed for an agent or in a source checkout.
 priv fn print_skill(json: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let home = std.sys.Env.var("HOME") ?? "."
-    for path in [std.path.join(home, ".config/opencode/skills/bloodmoney/SKILL.md"), "skills/bloodmoney/SKILL.md"] {
+    for path in [
+        "/Applications/BloodMoney.app/Contents/Resources/SKILL.md"
+        std.path.join(home, ".config/opencode/skills/bloodmoney/SKILL.md")
+        std.path.join(home, ".claude/skills/bloodmoney/SKILL.md")
+        std.path.join(home, ".agents/skills/bloodmoney/SKILL.md")
+        "skills/bloodmoney/SKILL.md"
+    ] {
         let text: Option<str> = try { std.sys.Fs.read_text(path)? }
         if text is .Some(t) {
             print_out(t)
             return 0u8
         }
     }
-    refuse(json, "skill", 1u8, "not-found", "The skill isn't installed. Install it from the app: Agent, Install skill.")
+    refuse(json, "skill", 1u8, "not-found", "The skill isn't installed. Install it from the app, on the Agent screen.")
 }
 
 pub fn run_cli(raw_args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {

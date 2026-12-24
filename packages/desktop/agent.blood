@@ -1,38 +1,65 @@
 /// Agent: install the skill and the command, copy prompts, find the ledger file.
 namespace bm.desktop
 
-/// One thing to set up: what it is, where it lives, how it stands, and the button that fixes it.
+/// One thing to set up: what it is, where it lives, how it stands, and the button that fixes it,
+/// if there is anything to fix.
 priv fn draw_setup_row(p: Palette, mut v: ui.View<Msg>, key: str, sym: str, title: str, path: str, status: str, status_col: ui.Color, action: str, move msg: Msg) {
     v.row(key, row_box(p, mut v, false)) { mut v =>
         draw_icon(mut v, "ic", sym, 15.0, p.icon_dim)
         draw_title_sub(p, mut v, title, path, ui.FACE_MONO)
         if !status.is_empty() { draw_txt(mut v, "st", status, 12.0, ui.FACE_MEDIUM, status_col, .Right, .Hug) }
-        btn(p, mut v, "go", .Subtle, action, move msg)
+        if !action.is_empty() { btn(p, mut v, "go", .Subtle, action, move msg) }
     }
 }
 
-priv fn draw_agent(s: State, p: Palette, mut v: ui.View<Msg>) {
-    draw_page_header(p, mut v, "Agent") { mut _v => () }
+priv fn draw_skill_row(p: Palette, mut v: ui.View<Msg>, ix: u64, a: AgentSkill) {
+    let (status, col, action) = if !a.found {
+        ("Not found", p.faint, "")
+    } else if a.state == .Current {
+        ("Installed", p.ok, "")
+    } else if a.linked {
+        ("Out of date, linked elsewhere", p.warn, "")
+    } else if a.state == .Outdated {
+        ("Out of date", p.warn, "Update")
+    } else {
+        ("", p.quiet, "Install")
+    }
+    draw_setup_row(p, mut v, "skill_$ix", "sparkles", "${a.agent} skill", a.label, status, col, action, Msg.InstallSkill { ix })
+}
 
-    let ready = s.cli_linked && s.skill_state == .Current
+priv fn draw_agent(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let pending = setup_pending(s)
+    let any_found = false
+    let any_current = false
+    let only_updates = s.cli_linked
+    for a in s.skills {
+        if !a.found { continue }
+        any_found = true
+        if a.state == .Current { any_current = true }
+        if skill_pending(a) && a.state == .Missing { only_updates = false }
+    }
+    draw_page_header(p, mut v, "Agent") { mut v =>
+        // A single thing left has its own row's button.
+        if pending > 1u64 { btn(p, mut v, "all", .Primary, if only_updates { "Update all" } else { "Install all" }, Msg.InstallAll) }
+    }
+
+    let ready = pending == 0u64 && any_current
     draw_section(p, mut v, "sh_setup", "Control with an agent") { mut v =>
         v.row("st", ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            let text = if ready { "Ready" } else if any_found { "Setup needed" } else { "No agent found" }
             draw_dot(mut v, "dot", if ready { p.ok } else { p.warn })
-            draw_txt(mut v, "t", if ready { "Ready" } else { "Setup needed" }, 12.0, ui.FACE_MEDIUM, if ready { p.ok } else { p.warn }, .Right, .Hug)
+            draw_txt(mut v, "t", text, 12.0, ui.FACE_MEDIUM, if ready { p.ok } else { p.warn }, .Right, .Hug)
         }
     }
     v.col("setup", card_box(p, mut v)) { mut v =>
-        let (status, col, action) = match s.skill_state {
-            .Missing => ("", p.quiet, "Install")
-            .Outdated => ("Out of date", p.warn, "Update")
-            .Current => ("Installed", p.ok, "Reinstall")
+        for i in 0u64..s.skills.len() {
+            draw_skill_row(p, mut v, i, s.skills[i])
+            draw_hairline(p, mut v, "h_$i")
         }
-        draw_setup_row(p, mut v, "skill", "sparkles", "OpenCode skill", s.skill_label, status, col, action, Msg.InstallSkill)
-        draw_hairline(p, mut v, "h")
         draw_setup_row(p, mut v, "cli", "terminal", "Command-line tool", s.cli_label, if s.cli_linked { "Linked" } else { "" }, p.ok, if s.cli_linked { "Relink" } else { "Link" }, Msg.InstallCli)
     }
 
-    draw_section_note(p, mut v, "sh_prompts", "Prompts", "Paste into OpenCode or Claude")
+    draw_section_note(p, mut v, "sh_prompts", "Prompts", "Paste into OpenCode, Claude Code or Codex")
     v.col("prompts", card_box(p, mut v)) { mut v =>
         draw_prompt_row(p, mut v, "rates", "dollarsign.arrow.circlepath", "Update exchange rates", foreign_codes(s), Msg.CopyPrompt { text: rates_prompt(s), label: "the exchange rate prompt" })
         draw_hairline(p, mut v, "h")

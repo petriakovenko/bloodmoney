@@ -572,6 +572,7 @@ priv fn handle_update(
             }
         }
         Msg.InstallCli => link_cli(mut s, mut cmds)
-        Msg.InstallSkill => install_skill(mut s, mut cmds)
+        Msg.InstallSkill { ix } => install_skill(mut s, mut cmds, ix)
+        Msg.InstallAll => install_all(mut s, mut cmds)
     }
 }

@@ -92,6 +92,20 @@ pub enum SkillState {
     Current
 }
 
+/// A coding agent and its copy of the skill.
+pub struct AgentSkill {
+    /// Its name, as in "Claude Code".
+    pub agent: str
+    /// The agent's settings folder exists, so it is used on this Mac.
+    pub found: bool
+    pub state: SkillState
+    /// The file or its folder is a symlink: someone else looks after it, so it is only read.
+    pub linked: bool
+    pub path: str
+    /// The path as people read it, with "~" for the home folder.
+    pub label: str
+}
+
 pub enum Msg {
     Quit
     SyncTick
@@ -143,7 +157,8 @@ pub enum Msg {
     CopyPrompt { text: str, label: str }
     RevealDb
     InstallCli
-    InstallSkill
+    InstallSkill { ix: u64 }
+    InstallAll
 }
 
 /// What the ledger currently says; replaced as a whole on every reload.
@@ -245,11 +260,10 @@ pub struct State {
 
     pub cli_linked: bool = false
     pub cli_path: str = ""
-    pub skill_state: SkillState = .Missing
-    pub skill_path: str = ""
+    /// One for each agent the app knows, found or not.
+    pub skills: Vec<AgentSkill> = []
     /// The same places as people read them, with "~" for the home folder.
     pub cli_label: str = ""
-    pub skill_label: str = ""
     pub db_label: str = ""
 }
 

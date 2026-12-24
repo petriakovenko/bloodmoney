@@ -27,6 +27,11 @@ before linking `~/.local/bin/bloodmoney`.
 If `status --json` exits `3` with `no-ledger`, do **not** run `bloodmoney init`
 unless the user explicitly asks to initialize a new ledger.
 
+If a command fails with `io-error` and `Can't open the ledger`, your sandbox is
+most likely blocking the ledger's folder; Codex does this even for commands that
+only read. Ask the user to let the same command run outside the sandbox. Don't
+work around it with `init`, a copy of the ledger or another `--db`.
+
 ## The agent loop
 
 1. Orient with `bloodmoney status --json` (gives `today`, `base_currency`, counts).

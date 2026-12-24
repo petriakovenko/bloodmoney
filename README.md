@@ -98,9 +98,11 @@ a stable code; see [`docs/cli.md`](docs/cli.md).
 
 ## Agents
 
-Choose **Agent → OpenCode skill → Install**, restart OpenCode, and ask about
-your money in plain words. The [skill](skills/bloodmoney/SKILL.md) has the agent
-preview balance changes and voids, and ask you before making them.
+Open **Agent** in the app and choose **Install** next to OpenCode, Claude Code or
+Codex, or **Install all**. Restart the agent and ask about your money in plain
+words. The [skill](skills/bloodmoney/SKILL.md) has the agent preview balance
+changes and voids, and ask you before making them. Codex runs commands in a
+sandbox that can't open the ledger, so it asks to run them outside it.
 
 The same screen has prompts to copy, such as one that looks up today's exchange
 rates and saves them to your ledger.
