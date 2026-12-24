@@ -1,4 +1,4 @@
-/// Balances: set or reconcile one account, then the list of all of them.
+/// Balances: set or reconcile one account, then the list of all of them, where they are renamed.
 namespace bm.desktop
 
 priv fn balance_label(a: bm.core.AccountInfo) -> str {
@@ -67,6 +67,7 @@ priv fn draw_balances(s: State, p: Palette, mut v: ui.View<Msg>) {
                 draw_icon(mut v, "ic", account_symbol(a.is_liability, a.currency), 14.0, p.icon_dim)
                 draw_title_sub(p, mut v, a.name, "${a.currency} · ${a.reconciled_text}", ui.FACE_REGULAR)
                 draw_amount(p, mut v, a.balance_text, if a.is_liability { p.danger } else { p.text }, a.base_text)
+                btn(p, mut v, "ren", .Ghost, "Rename", Msg.RenameOpen { account_id: a.id })
             }
         }
     }

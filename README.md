@@ -25,6 +25,7 @@ Nothing leaves your machine: there is no account, no cloud and no telemetry.
 - Ledger searches and filters every entry by text, kind and date
 - entries are never edited or deleted; voiding one adds the opposite entry
 - Reconcile checks an account against a bank statement and changes no amounts
+- rename an account at any time; its balance and history stay
 - add your own categories and currencies next to the built-in ones (USD, EUR,
   RSD, USDT, GBP, CHF, BTC)
 - exchange rates are yours to set, by hand or with a prompt for your agent

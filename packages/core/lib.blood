@@ -1,6 +1,6 @@
 namespace bm.core
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.1.1"
 
 pub fn version() -> str {
     VERSION

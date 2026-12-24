@@ -196,6 +196,31 @@ priv fn submit_account(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std
     if s.sync_ok { show_toast(mut s, mut cmds, "Added ${created.name} (${created.currency})", true) }
 }
 
+priv fn open_rename(mut s: State, mut cmds: ui.Cmds<Msg>, account_id: i64) {
+    let .Some(acct) = find_account(s, account_id) else { return }
+    close_overlays(mut s)
+    s.modal = .Rename
+    s.rename_id = acct.id
+    s.account_name.set(acct.name)
+    cmds.focus(sheet_field("name", ""))
+}
+
+priv fn submit_rename(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std.sys.Clock } {
+    let before = match find_account(s, s.rename_id) { .Some(a) => a.name, .None => "" }
+    let renamed = try {
+        bm.store.rename_account("id:${s.rename_id}", s.account_name.value)?
+    } catch {
+        e => {
+            s.modal_error = bm.core.format_error(e)
+            return
+        }
+    }
+    close_overlays(mut s)
+    if renamed.name == before { return }
+    reload(mut s, mut cmds)
+    if s.sync_ok { show_toast(mut s, mut cmds, "Renamed $before to ${renamed.name}", true) }
+}
+
 /// Set the balance, or with `reconcile` only check it against the ledger.
 priv fn submit_balance(mut s: State, mut cmds: ui.Cmds<Msg>, reconcile: bool) needs { sql.Db, std.sys.Clock } {
     let .Some(acct) = account_or_first(s, s.balance_account_id) else { return }
@@ -521,6 +546,8 @@ priv fn handle_update(
         Msg.AccountOpen => open_account(mut s, mut cmds)
         Msg.AccountType { ix } => s.account_type_ix = ix
         Msg.AccountSubmit => submit_account(mut s, mut cmds)
+        Msg.RenameOpen { account_id } => open_rename(mut s, mut cmds, account_id)
+        Msg.RenameSubmit => submit_rename(mut s, mut cmds)
 
         Msg.BalanceSet => submit_balance(mut s, mut cmds, false)
         Msg.BalanceReconcile => submit_balance(mut s, mut cmds, true)

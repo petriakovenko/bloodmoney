@@ -104,8 +104,12 @@ priv fn snap_all(mut r: ui.app.Runner<Win, Msg>, mut st: State, cam: Camera) nee
     act(mut r, mut st, cam, Msg.CurrencySubmit)
     snap(mut r, mut st, cam, "18-add-currency")
     act(mut r, mut st, cam, Msg.CloseModal)
-    show_toast_now(mut st, "Spent $$20.00 from Chase Checking")
-    snap(mut r, mut st, cam, "19-toast")
+    act(mut r, mut st, cam, Msg.Go { screen: .Balances })
+    act(mut r, mut st, cam, Msg.RenameOpen { account_id: checking })
+    snap(mut r, mut st, cam, "19-rename-account")
+    act(mut r, mut st, cam, Msg.Go { screen: .Overview })
+    show_toast_now(mut st, "Spent $20.00 from Chase Checking")
+    snap(mut r, mut st, cam, "20-toast")
 }
 
 priv fn show_toast_now(mut s: State, text: str) {

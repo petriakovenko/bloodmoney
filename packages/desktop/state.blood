@@ -36,6 +36,7 @@ pub enum Modal {
     None
     Quick
     Account
+    Rename
     Currency
 }
 
@@ -126,6 +127,8 @@ pub enum Msg {
     AccountOpen
     AccountType { ix: u64 }
     AccountSubmit
+    RenameOpen { account_id: i64 }
+    RenameSubmit
 
     BalanceSet
     BalanceReconcile
@@ -217,6 +220,8 @@ pub struct State {
     pub account_name: ui.TextField = ui.TextField {}
     pub account_opening: ui.TextField = ui.TextField {}
     pub account_institution: ui.TextField = ui.TextField {}
+    /// The account whose name is being edited, in `account_name`.
+    pub rename_id: i64 = 0i64
 
     pub currency_decimals_ix: u64 = 0u64
     pub currency_code: ui.TextField = ui.TextField {}
@@ -250,11 +255,18 @@ pub struct State {
 
 // ---- Lookups ----
 
-priv fn account_or_first(s: State, id: i64) -> Option<bm.core.AccountInfo> {
+priv fn find_account(s: State, id: i64) -> Option<bm.core.AccountInfo> {
     for a in s.data.accounts {
         if a.id == id { return .Some(a.clone()) }
     }
-    s.data.accounts.get_cloned(0u64)
+    .None
+}
+
+priv fn account_or_first(s: State, id: i64) -> Option<bm.core.AccountInfo> {
+    match find_account(s, id) {
+        .Some(a) => .Some(a)
+        .None => s.data.accounts.get_cloned(0u64)
+    }
 }
 
 priv fn quick_account(s: State) -> Option<bm.core.AccountInfo> {

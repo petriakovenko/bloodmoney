@@ -378,3 +378,34 @@ test "a ledger from the first version is upgraded on open" {
         assert verify_ledger_balanced()? == 0i64
     }
 }
+
+test "renaming an account keeps its balance and history" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Names", "USD")?
+        let old = add_account("USD", "asset", "USD", "", "", 310500i64, "2026-12-01", "test")?
+        let _ = add_account("Cash", "asset", "USD", "", "", 5000i64, "2026-12-01", "test")?
+        let _ = record_spend("USD", "Groceries", 4250i64, "2026-12-05", "Market", "", "test", "")?
+        let rev = get_rev()?
+
+        let renamed = rename_account("USD", "  Bybit USD ")?
+        assert renamed.id == old.id && renamed.name == "Bybit USD"
+        assert renamed.balance_minor == 306250i64
+        assert get_rev()? > rev
+        let rows = list_transactions(renamed.id, "", "", "", "", false, 10i64)?
+        assert rows.len() == 2u64 && rows[0u64].account_name == "Bybit USD"
+        assert verify_ledger_balanced()? == 0i64
+
+        // Only the letter case may change to its own name; another account's name is refused.
+        assert rename_account("id:${old.id}", "bybit usd")?.name == "bybit usd"
+        let clash = try { rename_account("id:${old.id}", "CASH")?.name } catch { e => bm.core.format_error(e) }
+        assert clash.contains("Cash")
+        let blank = try { rename_account("id:${old.id}", "  ")?.name } catch { e => bm.core.format_error(e) }
+        assert blank.contains("Enter a name")
+        assert resolve_account("id:${old.id}")?.name == "bybit usd"
+
+        // An archived account can be renamed too, which frees its old name.
+        let _ = set_account_archived("Cash", true)?
+        let _ = rename_account("Cash", "Old cash")?
+        assert add_account("Cash", "asset", "USD", "", "", 0i64, "2026-12-24", "test")?.name == "Cash"
+    }
+}

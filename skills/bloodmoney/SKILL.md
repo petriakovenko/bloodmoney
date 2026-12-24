@@ -121,11 +121,14 @@ bloodmoney balance reconcile --account "Chase Checking" --to 5120.40 --date 2026
 bloodmoney accounts add "Revolut EUR" --type asset --currency EUR --institution "Revolut" --opening 1000.00 --json
 bloodmoney accounts add "Cash RSD" --type asset --currency RSD --opening 25000.00 --json
 bloodmoney accounts add "Wallet USDT" --type asset --currency USDT --opening 500.00 --json
+bloodmoney accounts rename "Chase Checking" "Chase Joint" --json
 bloodmoney categories add "Pet Care" --kind expense --group "Lifestyle" --json
 bloodmoney fx set EUR 1.10 --json
 bloodmoney fx set RSD 1/109 --json
 bloodmoney currencies add TRY --exponent 2 --symbol "₺" --name "Turkish Lira" --kind fiat --json
 ```
+
+- `accounts rename ACCOUNT NAME` changes only the name; the ID, balance and history stay. Use it when the user wants another name, never a new account. A name that another account has, archived ones included, is refused with `duplicate`.
 
 ## Voiding a transaction (append-only)
 
@@ -139,7 +142,7 @@ bloodmoney tx void 14 --dry-run --json
 bloodmoney tx void 14 --note "duplicate entry" --yes --json
 ```
 
-There is no edit command: to correct an entry, void it and record it again.
+Entries can't be edited: to correct one, void it and record it again.
 
 ## Golden workflows
 

@@ -1,8 +1,9 @@
-/// The sheets: quick entry, add account, add currency.
+/// The sheets: quick entry, add account, rename account, add currency.
 namespace bm.desktop
 
 priv const QUICK_W: f32 = 548.0
 priv const ACCOUNT_W: f32 = 484.0
+priv const RENAME_W: f32 = 420.0
 priv const CURRENCY_W: f32 = 460.0
 priv const SEGMENTS_H: f32 = 30.0
 priv const QUICK_DATE_W: f32 = 132.0
@@ -160,6 +161,15 @@ priv fn draw_account_sheet(s: State, p: Palette, mut v: ui.View<Msg>) {
             draw_menu(p, mut v, .Fixed { pt: inner }, items, |i| Msg.PickCode { pick: .AccountCurrency, code: s.data.currencies[i].code.clone() }) { mut _v => () }
         }
     })
+}
+
+// ---- Rename account ----
+
+priv fn draw_rename_sheet(s: State, p: Palette, mut v: ui.View<Msg>) {
+    draw_sheet(p, mut v, "Rename account", RENAME_W, false, Msg.RenameSubmit, { mut v =>
+        draw_field(p, mut v, "name", "Name", .Fill, "Chase Checking, Revolut EUR, Cash RSD", s.account_name, .AccountName, .Some(Msg.RenameSubmit))
+        draw_sheet_actions(p, mut v, s.modal_error, "Rename", true, Msg.RenameSubmit)
+    }, { mut _v => () })
 }
 
 // ---- Add currency ----

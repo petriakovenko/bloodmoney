@@ -189,6 +189,13 @@ priv fn cmd_accounts(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio
         report(a, acct, text)
         return 0u8
     }
+    if a.path == "accounts rename" {
+        let before = bm.store.resolve_account(a.pos[0])?
+        let acct = bm.store.rename_account("id:${before.id}", a.pos[1])?
+        let text = "Renamed ${before.name} to ${acct.name} (id:${acct.id}).\n"
+        report(a, acct, text)
+        return 0u8
+    }
     if a.path == "accounts archive" || a.path == "accounts restore" {
         let archive = a.path == "accounts archive"
         let acct = bm.store.resolve_account(a.pos[0])?
@@ -419,7 +426,7 @@ priv fn run_command(a: Args, db_path: str) -> u8 needs { sql.Db, sql.sqlite.Sqli
         "tx list" | "tx search" => cmd_tx_list(a)?
         "tx show" => cmd_tx_show(a)?
         "tx void" => cmd_tx_void(a)?
-        "accounts list" | "accounts add" | "accounts archive" | "accounts restore" => cmd_accounts(a)?
+        "accounts list" | "accounts add" | "accounts rename" | "accounts archive" | "accounts restore" => cmd_accounts(a)?
         _ => cmd_report(a)?
     }
 }

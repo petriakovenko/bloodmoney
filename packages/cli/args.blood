@@ -12,6 +12,7 @@ priv fn commands() -> Vec<(str, str, str)> {
         ("SETUP", "skill", "Print the Agent Skill"),
         ("ACCOUNTS", "accounts list [--query TEXT] [--include-archived]", "List accounts and balances"),
         ("ACCOUNTS", "accounts add NAME [--type asset|liability] [--currency CODE] [--opening AMOUNT] [--date DATE] [--institution NAME] [--last4 DIGITS]", "Add an account"),
+        ("ACCOUNTS", "accounts rename ACCOUNT NAME", "Give an account another name, keeping its history"),
         ("ACCOUNTS", "accounts archive ACCOUNT [--dry-run] [--yes]", "Hide an account, keeping its history"),
         ("ACCOUNTS", "accounts restore ACCOUNT", "Bring an archived account back"),
         ("BALANCES", "balances [--as-of DATE] [--include-archived]", "Balances and net worth"),

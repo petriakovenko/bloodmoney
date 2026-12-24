@@ -202,6 +202,28 @@ pub fn add_account(
     get_account_by_id(new_id)?
 }
 
+/// Give an account another name. Entries point at the account and not at its name, so its
+/// balance and history stay as they are.
+pub fn rename_account(selector: str, new_name: str) -> bm.core.AccountInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let acct = resolve_account(selector)?
+    let n = new_name.trim()
+    if n.is_empty() { fail bm.core.Error.InvalidInput { detail: "Enter a name for the account." } }
+    if n == acct.name { return acct }
+    write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            // Its own name isn't taken, so a change of letter case is fine.
+            let taken: Vec<str> = []
+            for a in list_accounts(true, .None)? {
+                if a.id != acct.id { taken.push(a.name.clone()) }
+            }
+            refuse_duplicate("account", n, taken)?
+            let _ = db_exec("UPDATE accounts SET name = ? WHERE id = ?", [sql.text(n), sql.int(acct.id)])?
+            bump_rev()?
+        }
+    }?
+    get_account_by_id(acct.id)?
+}
+
 pub fn set_account_archived(selector: str, archived: bool) -> bm.core.AccountInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
     let acct = resolve_account(selector)?
     if acct.archived == archived { return acct }

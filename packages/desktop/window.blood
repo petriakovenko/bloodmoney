@@ -130,6 +130,7 @@ pub fn draw(_win: Win, s: State, mut v: ui.View<Msg>) {
             .None => ()
             .Quick => draw_quick_sheet(s, p, mut v)
             .Account => draw_account_sheet(s, p, mut v)
+            .Rename => draw_rename_sheet(s, p, mut v)
             .Currency => draw_currency_sheet(s, p, mut v)
         }
         if s.toast is .Some(t) { draw_toast(t, p, mut v) }

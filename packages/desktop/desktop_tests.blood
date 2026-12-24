@@ -332,3 +332,30 @@ test "voiding asks first and then leaves the totals as if it never happened" {
         assert s.data.overview.month_expense_text == "$0.00"
     }
 }
+
+test "an account is renamed from the Balances screen" {
+    provide { TestHost } {
+        let s = seeded()?
+        let id = account_named(s, "Checking").id
+        let w = open_scene(s, 1120.0, 740.0)
+        defer w.close()
+        press(mut w, mut s, .Char { ch: '3' }, CMD)
+
+        let button = ui.key("root").child("shell").child("scroll").child("page").child("all").child("a_$id").child("ren")
+        let .Some(at) = w.rect_of(button) else { assert false; return }
+        click(mut w, mut s, at.x + (at.w * 0.5), at.y + (at.h * 0.5))
+        assert s.modal == .Rename && s.account_name.value == "Checking"
+        assert w.focused() == sheet_field("name", "")
+
+        // A taken name keeps the sheet open, a new one is saved with Return.
+        s.account_name.set("cash rsd")
+        press(mut w, mut s, .Enter, PLAIN)
+        assert s.modal == .Rename && s.modal_error.contains("Cash RSD")
+        s.account_name.set("Chase")
+        press(mut w, mut s, .Enter, PLAIN)
+        assert s.modal == .None
+        assert account_named(s, "Chase").id == id
+        assert s.toast is .Some(t) && t.ok && t.text == "Renamed Checking to Chase"
+        assert s.data.overview.net_worth_text == "$6,122.50"
+    }
+}

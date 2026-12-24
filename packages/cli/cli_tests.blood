@@ -43,6 +43,7 @@ test "a mistyped command line is refused and explained" {
     assert complaint("spend --account Main --amount 5 --amount 6").contains("given twice")
     assert complaint("accounts add Chase Checking").contains("Quote names")
     assert complaint("tx show").contains("Missing ID")
+    assert complaint("accounts rename Checking").contains("Missing NAME")
     assert complaint("accouts").contains("Did you mean")
     assert complaint("tx foo").contains("tx list")
     assert complaint("fx list --yes").contains("no option --yes")
@@ -84,6 +85,12 @@ test "names, ids and a second init" {
         assert run_line(db, "spend --account Check --amount 5") == 5u8
         assert run_line(db, "spend --account id:999999 --amount 5") == 1u8
         assert run_line(db, "spend --account Checking --amount 5") == 0u8
+
+        // A new name works at once, the old one is gone and a taken one is refused.
+        assert run_line(db, "accounts rename Checking Main") == 0u8
+        assert run_line(db, "spend --account Main --amount 5") == 0u8
+        assert run_line(db, "spend --account Checking --amount 5") == 1u8
+        assert run_line(db, "accounts rename Main Checkers") == 1u8
 
         // Opening the same ledger again is fine; changing its base currency is not.
         assert run_line(db, "init") == 0u8
