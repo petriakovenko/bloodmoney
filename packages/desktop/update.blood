@@ -249,6 +249,7 @@ priv fn submit_balance(mut s: State, mut cmds: ui.Cmds<Msg>, reconcile: bool) ne
 }
 
 priv fn start_fx_edit(mut s: State, mut cmds: ui.Cmds<Msg>, code: str) {
+    s.pending_remove = ""
     s.fx_code = code.clone()
     s.fx_error = ""
     s.fx_inverted = false
@@ -330,6 +331,20 @@ priv fn submit_currency(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, st
     close_overlays(mut s)
     reload(mut s, mut cmds)
     if s.sync_ok { show_toast(mut s, mut cmds, "Added ${added.code}", true) }
+}
+
+priv fn remove_currency(mut s: State, mut cmds: ui.Cmds<Msg>, code: str) needs { sql.Db, std.sys.Clock } {
+    s.pending_remove = ""
+    let removed = try {
+        bm.store.remove_currency(code, false)?
+    } catch {
+        e => {
+            show_toast(mut s, mut cmds, bm.core.format_error(e), false)
+            return
+        }
+    }
+    reload(mut s, mut cmds)
+    if s.sync_ok { show_toast(mut s, mut cmds, "Removed ${removed.code}", true) }
 }
 
 // ---- Ledger ----
@@ -474,6 +489,7 @@ priv fn handle_update(
             close_overlays(mut s)
             s.screen = screen
             s.pending_void = 0i64
+            s.pending_remove = ""
             s.fx_code = ""
             s.chart_hover_ix = .None
             if screen == .Agent { refresh_agent_status(mut s) }
@@ -561,6 +577,12 @@ priv fn handle_update(
         Msg.CurrencyOpen => open_currency(mut s, mut cmds)
         Msg.CurrencyDecimals { ix } => s.currency_decimals_ix = ix
         Msg.CurrencySubmit => submit_currency(mut s, mut cmds)
+        Msg.CurrencyRemoveAsk { code } => {
+            s.fx_code = ""
+            s.pending_remove = code
+        }
+        Msg.CurrencyRemoveCancel => s.pending_remove = ""
+        Msg.CurrencyRemoveConfirm { code } => remove_currency(mut s, mut cmds, code)
 
         Msg.CopyPrompt { text, label } => {
             s.pending_copy = .Some(text)

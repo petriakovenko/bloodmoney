@@ -110,6 +110,11 @@ priv fn snap_all(mut r: ui.app.Runner<Win, Msg>, mut st: State, cam: Camera) nee
     act(mut r, mut st, cam, Msg.Go { screen: .Overview })
     show_toast_now(mut st, "Spent $20.00 from Chase Checking")
     snap(mut r, mut st, cam, "20-toast")
+    act(mut r, mut st, cam, Msg.ToastClose)
+    act(mut r, mut st, cam, Msg.Go { screen: .Currencies })
+    act(mut r, mut st, cam, Msg.CurrencyRemoveAsk { code: "CHF" })
+    snap(mut r, mut st, cam, "21-currency-remove")
+    act(mut r, mut st, cam, Msg.CurrencyRemoveCancel)
 }
 
 priv fn show_toast_now(mut s: State, text: str) {

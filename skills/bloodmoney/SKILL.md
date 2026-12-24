@@ -37,7 +37,7 @@ work around it with `init`, a copy of the ledger or another `--db`.
 1. Orient with `bloodmoney status --json` (gives `today`, `base_currency`, counts).
 2. Resolve exact accounts and categories (`accounts list --json`, `categories list --json`), then pass them as `id:N`.
 3. Always pass `--json` when reading or writing so you parse the versioned envelope (`bloodmoney.cli/v1`).
-4. For consequential writes (`balance set`, `tx void`, `accounts archive`), preview first (`--dry-run`) and pass `--yes` **only** after the user explicitly confirms.
+4. For consequential writes (`balance set`, `tx void`, `accounts archive`, `currencies remove`), preview first (`--dry-run`) and pass `--yes` **only** after the user explicitly confirms.
 5. For `spend`, `income`, and `transfer`, pass a unique `--idempotency-key` so retries never duplicate money movement.
 6. Report the exact amount, currency, account, category, date, transaction ID, and provenance (manual vs adjustment).
 
@@ -131,9 +131,11 @@ bloodmoney categories add "Pet Care" --kind expense --group "Lifestyle" --json
 bloodmoney fx set EUR 1.10 --json
 bloodmoney fx set RSD 1/109 --json
 bloodmoney currencies add TRY --exponent 2 --symbol "₺" --name "Turkish Lira" --kind fiat --json
+bloodmoney currencies remove CHF --dry-run --json
 ```
 
 - `accounts rename ACCOUNT NAME` changes only the name; the ID, balance and history stay. Use it when the user wants another name, never a new account. A name that another account has, archived ones included, is refused with `duplicate`.
+- `currencies remove CODE` deletes a currency and its saved rates. The base currency and any currency an account has, archived ones included, are refused with `invalid-state`, and the message names the accounts. Never archive an account or move money to get around that.
 
 ## Voiding a transaction (append-only)
 

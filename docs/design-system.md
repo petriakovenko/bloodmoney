@@ -26,7 +26,8 @@ buttons, fields, menus and sheets. Look there before drawing anything by hand.
 7. **Say what happened.** A success message leaves after 4 seconds; an error
    stays until it is dismissed. A mistake in a sheet keeps the sheet open and is
    explained there.
-8. **Ask before undoing.** Voiding takes a second click in the same row.
+8. **Ask before undoing.** Voiding an entry and removing a currency take a second
+   click in the same row.
 
 Text is English in sentence case, without exclamation marks.
 
@@ -38,7 +39,7 @@ Text is English in sentence case, without exclamation marks.
 | ⌘1 to ⌘5 | Overview, Ledger, Balances, Currencies, Agent |
 | ⌘, | Agent |
 | ⌘↵ | Save the open sheet |
-| Esc | Close the menu, sheet, rate editor, void question or message, whichever is on top |
+| Esc | Close the menu, sheet, rate editor, question in a row or message, whichever is on top |
 
 An open sheet or menu silences the window's own shortcuts.
 

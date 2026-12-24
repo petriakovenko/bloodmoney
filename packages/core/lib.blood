@@ -13,6 +13,7 @@ pub enum Error {
     AccountArchived { name: str }
     CategoryNotFound { selector: str }
     CurrencyNotFound { code: str }
+    CurrencyInUse { code: str, why: str }
     InvalidAmount { raw: str }
     AmountOverflow
     InvalidDate { raw: str }
@@ -39,6 +40,7 @@ pub fn format_error(e: Error) -> str {
         Error.AccountArchived { name } => "Account is archived: $name"
         Error.CategoryNotFound { selector } => "Category not found: $selector"
         Error.CurrencyNotFound { code } => "Currency not found: $code"
+        Error.CurrencyInUse { code, why } => "$code can't be removed: $why."
         Error.InvalidAmount { raw } => if raw.is_empty() { "Enter a valid positive amount (e.g. 42.50)." } else { "Invalid amount: $raw" }
         Error.AmountOverflow => "Amount is too large."
         Error.InvalidDate { raw } => "Invalid date '$raw' (use YYYY-MM-DD)."

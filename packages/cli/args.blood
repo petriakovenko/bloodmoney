@@ -33,6 +33,7 @@ priv fn commands() -> Vec<(str, str, str)> {
         ("REPORTS", "report monthly-avg", "Average month over the last year"),
         ("CURRENCIES", "currencies list", "List currencies"),
         ("CURRENCIES", "currencies add CODE [--name NAME] [--symbol SYMBOL] [--exponent N] [--kind fiat|crypto|other]", "Add a currency"),
+        ("CURRENCIES", "currencies remove CODE [--dry-run] [--yes]", "Remove a currency no account uses, with its rates"),
         ("CURRENCIES", "fx list", "Exchange rates in force"),
         ("CURRENCIES", "fx set CODE RATE [--as-of DATE]", "Set a rate: 1 CODE = RATE in the base currency (1.08 or 1/109)"),
     ]

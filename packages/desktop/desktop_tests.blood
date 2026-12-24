@@ -435,3 +435,31 @@ test "the skill is installed for each agent found on the Mac" {
         assert s.toast is .Some(t) && t.ok && t.text.contains("OpenCode, Codex")
     }
 }
+
+test "an unused currency is removed after a second click" {
+    provide { TestHost } {
+        let s = seeded()?
+        let w = open_scene(s, 1120.0, 740.0)
+        defer w.close()
+        press(mut w, mut s, .Char { ch: '4' }, CMD)
+        let rates = ui.key("root").child("shell").child("scroll").child("page").child("rates")
+        let gbp = rates.child("c_GBP").child("top")
+        // Accounts use EUR and RSD, so those rows have no such button.
+        assert w.rect_of(rates.child("c_EUR").child("top").child("rm")).is_none()
+        assert w.rect_of(rates.child("c_RSD").child("top").child("rm")).is_none()
+
+        let .Some(ask) = w.rect_of(gbp.child("rm")) else { assert false; return }
+        click(mut w, mut s, ask.x + (ask.w * 0.5), ask.y + (ask.h * 0.5))
+        assert s.pending_remove == "GBP" && find_currency(s, "GBP").is_some()
+        press(mut w, mut s, .Escape, PLAIN)
+        assert s.pending_remove.is_empty()
+
+        click(mut w, mut s, ask.x + (ask.w * 0.5), ask.y + (ask.h * 0.5))
+        let .Some(yes) = w.rect_of(gbp.child("yes")) else { assert false; return }
+        click(mut w, mut s, yes.x + (yes.w * 0.5), yes.y + (yes.h * 0.5))
+        assert find_currency(s, "GBP").is_none() && find_fx(s, "GBP").is_none()
+        assert s.toast is .Some(t) && t.ok && t.text == "Removed GBP"
+        assert s.data.overview.net_worth_text == "$6,122.50"
+        assert !rates_prompt(s).contains("GBP")
+    }
+}

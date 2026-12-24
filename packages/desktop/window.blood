@@ -95,6 +95,8 @@ priv fn draw_shortcuts(s: State, mut v: ui.View<Msg>) {
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.FxEditCancel)
     } else if s.pending_void > 0i64 {
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.VoidCancel)
+    } else if !s.pending_remove.is_empty() {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CurrencyRemoveCancel)
     } else if s.toast.is_some() {
         v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.ToastClose)
     }

@@ -92,6 +92,13 @@ test "names, ids and a second init" {
         assert run_line(db, "spend --account Checking --amount 5") == 1u8
         assert run_line(db, "accounts rename Main Checkers") == 1u8
 
+        // A currency in use stays; another one goes once confirmed.
+        assert run_line(db, "currencies remove USD --yes") == 1u8
+        assert run_line(db, "currencies remove CHF --dry-run") == 0u8
+        assert run_line(db, "currencies remove CHF") == 4u8
+        assert run_line(db, "currencies remove CHF --yes") == 0u8
+        assert run_line(db, "currencies remove CHF --yes") == 1u8
+
         // Opening the same ledger again is fine; changing its base currency is not.
         assert run_line(db, "init") == 0u8
         assert run_line(db, "init --currency EUR") == 1u8

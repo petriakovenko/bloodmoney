@@ -117,6 +117,33 @@ pub fn add_currency_with_rate(
     get_currency(c)?
 }
 
+/// Remove a currency and its saved rates. The base currency and one that any account has, archived
+/// ones included, are refused with `CurrencyInUse`: their entries need it. With `dry_run` this only
+/// checks. Nothing brings a removed built-in currency back by itself; it can be added again.
+pub fn remove_currency(code: str, dry_run: bool) -> bm.core.Currency needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            let cur = get_currency(code)?
+            if cur.code == get_base_currency()?.code {
+                fail bm.core.Error.CurrencyInUse { code: cur.code.clone(), why: "it is the base currency" }
+            }
+            let users: Vec<str> = []
+            for a in list_accounts(true, .None)? {
+                if a.currency == cur.code { users.push(if a.archived { "${a.name} (archived)" } else { a.name.clone() }) }
+            }
+            if !users.is_empty() {
+                fail bm.core.Error.CurrencyInUse { code: cur.code.clone(), why: "it is used by ${std.text.join(users, ", ")}" }
+            }
+            if !dry_run {
+                let _ = db_exec("DELETE FROM fx_rates WHERE quote_currency = ? OR base_currency = ?", [sql.text(cur.code), sql.text(cur.code)])?
+                let _ = db_exec("DELETE FROM currencies WHERE code = ?", [sql.text(cur.code)])?
+                bump_rev()?
+            }
+            cur
+        }
+    }?
+}
+
 priv fn insert_fx(base: str, quote: str, num: i64, den: i64, as_of: str, source: str, ts: i64) -> i64 needs { sql.Db } fails { bm.core.Error } {
     db_scalar<i64>(
         "INSERT INTO fx_rates(base_currency, quote_currency, rate_num, rate_den, as_of, source, recorded_at) VALUES(?, ?, ?, ?, ?, ?, ?) RETURNING id",

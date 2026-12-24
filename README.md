@@ -27,7 +27,7 @@ Nothing leaves your machine: there is no account, no cloud and no telemetry.
 - Reconcile checks an account against a bank statement and changes no amounts
 - rename an account at any time; its balance and history stay
 - add your own categories and currencies next to the built-in ones (USD, EUR,
-  RSD, USDT, GBP, CHF, BTC)
+  RSD, USDT, GBP, CHF, BTC), and remove currencies no account uses
 - exchange rates are yours to set, by hand or with a prompt for your agent
 
 Quick entry and Ledger:

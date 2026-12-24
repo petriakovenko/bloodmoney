@@ -432,3 +432,38 @@ test "accounts are listed from the largest value to the smallest, debts last" {
         assert get_balances(.None, false)?.accounts[0u64].name == "Cash"
     }
 }
+
+test "only a currency no account has can be removed" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Remove", "USD")?
+        let _ = add_account("Euro cash", "asset", "EUR", "", "", 10000i64, "2026-12-01", "test")?
+        let _ = add_account("Old francs", "asset", "CHF", "", "", 10000i64, "2026-12-01", "test")?
+        let _ = set_account_archived("Old francs", true)?
+        let _ = set_fx_rate("GBP", 130i64, 100i64, "2026-12-02", "test")?
+        let worth = get_balances(.None, true)?.net_worth_base_minor
+        let rev = get_rev()?
+
+        let base = try { remove_currency("USD", false)?.code } catch { e => bm.core.format_error(e) }
+        assert base == "USD can't be removed: it is the base currency."
+        let used = try { remove_currency("EUR", false)?.code } catch { e => bm.core.format_error(e) }
+        assert used == "EUR can't be removed: it is used by Euro cash."
+        let archived = try { remove_currency("chf", true)?.code } catch { e => bm.core.format_error(e) }
+        assert archived.contains("Old francs (archived)")
+        let unknown = try { remove_currency("XXX", false)?.code } catch { e => bm.core.format_error(e) }
+        assert unknown == "Currency not found: XXX"
+
+        assert remove_currency("gbp", true)?.code == "GBP"
+        assert get_currency("GBP")?.code == "GBP" && get_rev()? == rev
+        assert remove_currency("gbp", false)?.code == "GBP"
+        assert get_rev()? > rev
+        assert db_scalar<i64>("SELECT count(*) FROM fx_rates WHERE quote_currency = 'GBP'", [])? == 0i64
+        assert get_balances(.None, true)?.net_worth_base_minor == worth
+        assert verify_ledger_balanced()? == 0i64
+
+        // Opening the ledger again doesn't bring it back; adding it does, without the old rates.
+        init_ledger("Remove", "")?
+        for c in list_currencies()? { assert c.code != "GBP" }
+        assert add_currency("GBP", 2u8, "fiat", "British Pound", "£")?.code == "GBP"
+        for r in list_latest_fx_rates()? { assert r.quote_currency != "GBP" }
+    }
+}

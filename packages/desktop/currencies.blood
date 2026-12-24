@@ -38,7 +38,18 @@ priv fn draw_fx_row(s: State, cur: bm.core.Currency, p: Palette, mut v: ui.View<
             draw_icon(mut v, "ic", currency_symbol_sf(cur.code), 14.0, p.icon_dim)
             draw_title_sub(p, mut v, "${cur.code} · ${cur.name}", meta, ui.FACE_REGULAR)
             draw_txt(mut v, "rate", rate_text, 13.0, ui.FACE_TABULAR_MONO, p.text, .Right, .Hug)
-            if !editing { btn(p, mut v, "ed", .Subtle, "Edit", Msg.FxEditStart { code: cur.code.clone() }) }
+            if s.pending_remove == cur.code {
+                btn(p, mut v, "yes", .Primary, "Remove ${cur.code}", Msg.CurrencyRemoveConfirm { code: cur.code.clone() })
+                btn(p, mut v, "no", .Ghost, "Keep", Msg.CurrencyRemoveCancel)
+            } else if !editing {
+                btn(p, mut v, "ed", .Subtle, "Edit", Msg.FxEditStart { code: cur.code.clone() })
+                if s.data.used_currencies.contains(cur.code) {
+                    // Keeps the rates of all rows in one column.
+                    v.rect("gap", ui.Box { w: .Fixed { pt: BTN_H }, h: .Fixed { pt: 1.0 } })
+                } else {
+                    icon_btn(p, mut v, "rm", "trash", "Remove ${cur.code}", Msg.CurrencyRemoveAsk { code: cur.code.clone() })
+                }
+            }
         }
         if editing { draw_fx_editor(s, cur.code, p, mut v) }
     }
@@ -69,7 +80,7 @@ priv fn draw_currencies(s: State, p: Palette, mut v: ui.View<Msg>) {
         }
     }
 
-    draw_section_note(p, mut v, "sh_agent", "Update rates with an agent", "Paste into OpenCode or Claude")
+    draw_section_note(p, mut v, "sh_agent", "Update rates with an agent", "Paste into OpenCode, Claude Code or Codex")
     v.col("agent", card_box(p, mut v)) { mut v =>
         draw_prompt_row(p, mut v, "rates", "sparkles", "Fetch today's rates", foreign_codes(s), Msg.CopyPrompt { text: rates_prompt(s), label: "the exchange rate prompt" })
     }

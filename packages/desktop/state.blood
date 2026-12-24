@@ -153,6 +153,9 @@ pub enum Msg {
     CurrencyOpen
     CurrencyDecimals { ix: u64 }
     CurrencySubmit
+    CurrencyRemoveAsk { code: str }
+    CurrencyRemoveCancel
+    CurrencyRemoveConfirm { code: str }
 
     CopyPrompt { text: str, label: str }
     RevealDb
@@ -168,6 +171,8 @@ pub struct Data {
     pub overview: bm.present.OverviewVM
     pub chart: bm.present.ChartVM
     pub accounts: Vec<bm.core.AccountInfo>
+    /// The base currency and those of all accounts, archived ones too: these can't be removed.
+    pub used_currencies: Vec<str>
     pub expense_cats: Vec<bm.core.CategoryInfo>
     pub income_cats: Vec<bm.core.CategoryInfo>
     pub currencies: Vec<bm.core.Currency>
@@ -212,6 +217,8 @@ pub struct State {
     pub filter_to: ui.TextField = ui.TextField {}
     pub search: ui.TextField = ui.TextField {}
     pub pending_void: i64 = 0i64
+    /// Code of the currency whose removal waits for a second click.
+    pub pending_remove: str = ""
 
     /// Chosen accounts and categories by ID; 0 or an ID that is gone means the first one.
     pub quick_kind: QuickKind = .Spend
@@ -436,12 +443,17 @@ priv fn load_data() -> Data needs { sql.Db, std.sys.Clock } fails { bm.core.Erro
     let by_category = bm.store.report_category("expense", "", "")?
     let recent = bm.store.list_transactions(0i64, "", "", "", "", false, 12i64)?
     let series = bm.store.daily_chart_series(30i64)?
+    let used: Vec<str> = [bals.base_currency.clone()]
+    for a in bm.store.list_accounts(true, .None)? {
+        if !used.contains(a.currency) { used.push(a.currency.clone()) }
+    }
     Data {
         rev,
         today: bm.store.today_iso(),
         chart: bm.present.build_chart_vm(series, bals.base_currency, bals.base_exponent, bals.base_symbol),
         overview: bm.present.build_overview_vm(bals, cashflow, average, by_category, recent),
         accounts: bm.store.list_accounts(false, .None)?,
+        used_currencies: used,
         expense_cats: bm.store.list_categories("expense", false)?,
         income_cats: bm.store.list_categories("income", false)?,
         currencies: bm.store.list_currencies()?,

@@ -64,6 +64,11 @@ missing rate is refused.
 Weak currencies are shown the way people say them, `1 USD = 109 RSD`, and stored
 as `1/109`.
 
+A currency can be removed when it isn't the base currency and no account has it,
+archived accounts included. Its saved rates go with it. Recorded entries aren't
+affected: an amount paid in another currency is stored in the account's own, and
+the original stays in the note.
+
 ## Reports
 
 - **Net worth** is assets minus liabilities at the rates in force on that day,

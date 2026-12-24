@@ -34,9 +34,10 @@ app does.
 
 ## Confirmation
 
-`balance set`, `tx void` and `accounts archive` take `--dry-run` to preview and
-need `--yes` to write. Without `--yes` they change nothing and exit `4`.
-`balance set` skips the question when the balance is already right.
+`balance set`, `tx void`, `accounts archive` and `currencies remove` take
+`--dry-run` to preview and need `--yes` to write. Without `--yes` they change
+nothing and exit `4`. `balance set` skips the question when the balance is
+already right.
 
 ## Safe retries
 

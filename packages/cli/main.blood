@@ -90,7 +90,7 @@ priv fn error_code(e: bm.core.Error) -> (u8, str) {
         .NotInitialized { .. } => (3u8, "no-ledger")
         .AmbiguousSelector { kind, .. } => (5u8, "ambiguous-$kind")
         .AccountNotFound { .. } | .CategoryNotFound { .. } | .CurrencyNotFound { .. } | .TransactionNotFound { .. } => (1u8, "not-found")
-        .AccountArchived { .. } | .AlreadyVoided { .. } | .BaseCurrencyLocked { .. } => (1u8, "invalid-state")
+        .AccountArchived { .. } | .AlreadyVoided { .. } | .BaseCurrencyLocked { .. } | .CurrencyInUse { .. } => (1u8, "invalid-state")
         .ReconcileMismatch { .. } => (1u8, "reconcile-mismatch")
         .FxRateMissing { .. } => (1u8, "fx-rate-missing")
         .DuplicateName { .. } => (1u8, "duplicate")
@@ -152,6 +152,19 @@ priv fn cmd_currencies(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Std
         let c = bm.store.add_currency(a.pos[0], exponent.to_u8(), a.get_or("kind", "fiat"), a.get("name"), a.get("symbol"))?
         let text = "Added ${c.code} (${c.name}, ${c.exponent} decimals). Set its rate with `bloodmoney fx set ${c.code} RATE`.\n"
         report(a, c, text)
+        return 0u8
+    }
+    if a.path == "currencies remove" {
+        let cur = bm.store.remove_currency(a.pos[0], true)?
+        let what = "${cur.code} (${cur.name}) and its saved rates"
+        if a.has("dry-run") {
+            report(a, cur, "Would remove $what.\n")
+            return 0u8
+        }
+        if !a.has("yes") {
+            return refuse(a.json, a.path, 4u8, "confirmation-required", "Removing $what needs --yes, once the user has confirmed.")
+        }
+        report(a, bm.store.remove_currency(cur.code, false)?, "Removed $what.\n")
         return 0u8
     }
     let list = bm.store.list_currencies()?
@@ -416,7 +429,7 @@ priv fn run_command(a: Args, db_path: str) -> u8 needs { sql.Db, sql.sqlite.Sqli
     if !bm.store.is_initialized()? { fail bm.core.Error.NotInitialized { path: db_path.clone() } }
     match a.path {
         "status" => cmd_status(a, db_path)?
-        "currencies list" | "currencies add" => cmd_currencies(a)?
+        "currencies list" | "currencies add" | "currencies remove" => cmd_currencies(a)?
         "fx list" | "fx set" => cmd_fx(a)?
         "categories list" | "categories add" => cmd_categories(a)?
         "balance set" => cmd_balance_set(a)?
