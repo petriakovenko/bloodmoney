@@ -35,29 +35,37 @@ Quick entry and Ledger:
 
 <img src="docs/images/ledger.png" width="600" alt="Ledger: search, filters by kind and date, and one entry asking to confirm a void">
 
-## Build
+## Install
 
-There are no downloads yet, so build it from a checkout. You need macOS 15 or
-later on Apple silicon, Xcode Command Line Tools 16.3 or newer, and
-[Blood](https://github.com/anomalyco/blood#get-started).
+You need macOS 15 or later on Apple silicon.
 
 ```sh
-sh scripts/bundle-macos.sh      # dist/BloodMoney.app and dist/bloodmoney
-open dist/BloodMoney.app
+curl -fsSL https://raw.githubusercontent.com/petriakovenko/bloodmoney/dev/scripts/install.sh | sh
 ```
 
-To keep it in Applications:
+This puts the newest release in Applications. Run it again to update; your ledger
+stays as it is.
 
-```sh
-ditto dist/BloodMoney.app /Applications/BloodMoney.app
-```
+Or download [BloodMoney.dmg](https://github.com/petriakovenko/bloodmoney/releases/latest/download/BloodMoney.dmg)
+and drag the app to Applications. It isn't notarized by Apple, so macOS blocks the
+first launch: choose **Open Anyway** in **System Settings → Privacy & Security**.
 
 The first launch creates a ledger in USD. For another base currency, create it
 from the command line before you open the app, because the base can't be changed
 later:
 
 ```sh
-dist/bloodmoney init --currency EUR
+/Applications/BloodMoney.app/Contents/MacOS/bloodmoney init --currency EUR
+```
+
+## Build from source
+
+You also need Xcode Command Line Tools 16.3 or newer and
+[Blood](https://github.com/anomalyco/blood#get-started).
+
+```sh
+sh scripts/bundle-macos.sh      # dist/BloodMoney.app and dist/bloodmoney
+open dist/BloodMoney.app
 ```
 
 ## Try it with demo data
@@ -67,7 +75,7 @@ sh scripts/seed-demo.sh         # writes dist/demo.sqlite
 open -n --env BLOODMONEY_DB="$PWD/dist/demo.sqlite" dist/BloodMoney.app
 ```
 
-Run both from the checkout. The script only ever replaces a demo ledger.
+Run both from a checkout you have built. The script only ever replaces a demo ledger.
 
 ## Command line
 

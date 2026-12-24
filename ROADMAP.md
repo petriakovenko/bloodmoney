@@ -11,7 +11,8 @@ in [`docs/README.md`](docs/README.md).
 - **Recurring entries:** rent, salary and subscriptions that come back every month.
 - **MCP server:** `bloodmoney mcp`, for clients that can't run the command line.
 
-## Before a public release
+## Distribution
 
-- Sign and notarize the app, and publish a download.
+- Notarize the app, which needs an Apple Developer ID, so a downloaded copy opens
+  without **Open Anyway**. See [`docs/releasing.md`](docs/releasing.md).
 - Try the first launch on a Mac that has never run BloodMoney or Blood.

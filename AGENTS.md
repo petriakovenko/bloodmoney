@@ -10,9 +10,12 @@ blood test                       # inner loop
 blood check && blood lint        # finish gate; lint must report no warnings in packages/
 sh scripts/bundle-macos.sh       # dist/bloodmoney, dist/BloodMoneyApp, dist/BloodMoney.app
 sh scripts/seed-demo.sh          # dist/demo.sqlite, dated relative to today
+sh scripts/package-macos.sh      # dist/release: the DMG and ZIP a release carries
 ```
 
-- `dev` is the default branch. Commit subjects follow `type(scope): what changed`, for example `fix(cli): refuse a repeated option`; scopes are the package names, `skill`, `docs` and `scripts`.
+- `dev` is the default branch, and every push to it that isn't only docs publishes a prerelease. Stable releases come from `production`; see [`docs/releasing.md`](docs/releasing.md).
+- `VERSION` in `packages/core/lib.blood` is the only place the version is written.
+- Commit subjects follow `type(scope): what changed`, for example `fix(cli): refuse a repeated option`; scopes are the package names, `skill`, `docs`, `scripts` and `ci`.
 - Build one binary with `blood build bm.desktop.main -o FILE`; `-o` names a file, not a folder.
 - Change docs, `skills/bloodmoney/SKILL.md` and `///` comments in the same commit as the behavior they describe.
 - Never test against `~/Library/Application Support/BloodMoney/ledger.sqlite`. Use `--db`, `BLOODMONEY_DB` or the demo ledger. The app upgrades whatever ledger it opens, so opening a real one changes it.

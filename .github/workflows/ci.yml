@@ -1,0 +1,31 @@
+name: CI
+
+# Checks pull requests. Pushes to dev are checked by release.yml before it
+# publishes a build.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - name: Build the app
+        run: |
+          sh scripts/bundle-macos.sh
+          sh scripts/package-macos.sh
