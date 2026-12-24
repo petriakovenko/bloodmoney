@@ -10,7 +10,7 @@ blood test                       # inner loop
 blood check && blood lint        # finish gate; lint must report no warnings in packages/
 sh scripts/bundle-macos.sh       # dist/bloodmoney, dist/BloodMoneyApp, dist/BloodMoney.app
 sh scripts/seed-demo.sh          # dist/demo.sqlite, dated relative to today
-sh scripts/package-macos.sh      # dist/release: the DMG and ZIP a release carries
+sh scripts/package-macos.sh      # dist/release: the ZIP a release carries
 ```
 
 - `dev` is the default branch. Releases are made on a Mac with `scripts/release.sh`, only when the user asks for one; see [`docs/releasing.md`](docs/releasing.md).

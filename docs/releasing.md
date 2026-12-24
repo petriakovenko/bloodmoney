@@ -11,21 +11,22 @@ Command Line Tools and a signed-in [GitHub CLI](https://cli.github.com).
 
 The script checks, lints and tests the commit, builds the app, tries the packed
 copy, and creates the GitHub release and its tag `v<version>` with
-`BloodMoney.dmg`, `BloodMoney.zip` and `SHA256SUMS.txt`. It pushes no commits. It
-refuses uncommitted changes, a commit that isn't the newest on GitHub's `dev`, and
-a version that is already released.
+`BloodMoney.zip` and `SHA256SUMS.txt`. It pushes no commits. It refuses uncommitted
+changes, a commit that isn't the newest on GitHub's `dev`, and a version that is
+already released.
 
-The newest release is GitHub's "Latest", so
-`https://github.com/petriakovenko/bloodmoney/releases/latest/download/BloodMoney.dmg`
-never changes.
+`scripts/install.sh` downloads both files from the newest release, so a release
+needs them under exactly these names. Start the release notes with the install
+command, as [`releases/0.1.0.md`](releases/0.1.0.md) does.
 
 ## Signing
 
 The app has an ad hoc signature, because there is no Apple Developer ID yet. macOS
-blocks the first launch of a copy downloaded with a browser until the user chooses
-**Open Anyway** in **System Settings → Privacy & Security**. A copy installed by
+refuses to open a copy downloaded with a browser until the user chooses **Open
+Anyway** in **System Settings → Privacy & Security**. A copy installed by
 `scripts/install.sh` opens right away, because `curl` doesn't mark its downloads
-for that check. Notarizing needs the Apple Developer Program.
+for that check. That is why there is no DMG and the command is the only documented
+way to install. Notarizing needs the Apple Developer Program.
 
 ## Updates
 

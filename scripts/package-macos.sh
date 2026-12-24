@@ -1,6 +1,6 @@
 #!/bin/sh
 # Packs dist/BloodMoney.app into the files a release carries:
-# dist/release/BloodMoney.dmg, BloodMoney.zip and SHA256SUMS.txt.
+# dist/release/BloodMoney.zip and SHA256SUMS.txt, which scripts/install.sh reads.
 set -eu
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,18 +14,9 @@ if [ ! -d "$APP" ]; then
 fi
 codesign --verify --deep --strict "$APP"
 
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
 rm -rf "$OUT"
 mkdir -p "$OUT"
-
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/BloodMoney.zip"
-
-mkdir "$WORK/dmg"
-ditto "$APP" "$WORK/dmg/BloodMoney.app"
-ln -s /Applications "$WORK/dmg/Applications"
-hdiutil create -quiet -fs APFS -format ULFO -volname BloodMoney -srcfolder "$WORK/dmg" "$OUT/BloodMoney.dmg"
-
-(cd "$OUT" && shasum -a 256 BloodMoney.dmg BloodMoney.zip > SHA256SUMS.txt)
+(cd "$OUT" && shasum -a 256 BloodMoney.zip > SHA256SUMS.txt)
 echo "Packed:"
 ls -lh "$OUT" | tail -n +2

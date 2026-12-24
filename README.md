@@ -46,9 +46,10 @@ curl -fsSL https://raw.githubusercontent.com/petriakovenko/bloodmoney/dev/script
 This puts the newest release in Applications. Run it again to update; your ledger
 stays as it is.
 
-Or download [BloodMoney.dmg](https://github.com/petriakovenko/bloodmoney/releases/latest/download/BloodMoney.dmg)
-and drag the app to Applications. It isn't notarized by Apple, so macOS blocks the
-first launch: choose **Open Anyway** in **System Settings → Privacy & Security**.
+Use the command, not the ZIP on the Releases page. BloodMoney isn't notarized by
+Apple, so macOS refuses to open a copy downloaded with a browser and says
+“BloodMoney” Not Opened. If you already have one, choose **Done** and run the
+command: it replaces that copy.
 
 The first launch creates a ledger in USD. For another base currency, create it
 from the command line before you open the app, because the base can't be changed

@@ -60,4 +60,4 @@ fi
 
 gh release create "v$VERSION" --repo "$REPO" --target "$SHA" --latest \
   --title "BloodMoney $VERSION" --notes-file "$NOTES" \
-  dist/release/BloodMoney.dmg dist/release/BloodMoney.zip dist/release/SHA256SUMS.txt
+  dist/release/BloodMoney.zip dist/release/SHA256SUMS.txt
