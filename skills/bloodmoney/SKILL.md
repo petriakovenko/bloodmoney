@@ -127,7 +127,8 @@ bloodmoney accounts add "Revolut EUR" --type asset --currency EUR --institution 
 bloodmoney accounts add "Cash RSD" --type asset --currency RSD --opening 25000.00 --json
 bloodmoney accounts add "Wallet USDT" --type asset --currency USDT --opening 500.00 --json
 bloodmoney accounts rename "Chase Checking" "Chase Joint" --json
-bloodmoney categories add "Pet Care" --kind expense --group "Lifestyle" --json
+bloodmoney categories add "Pet Care" --kind expense --group "Lifestyle" --icon pawprint --color violet --json
+bloodmoney categories style "Pet Care" --color teal --json
 bloodmoney fx set EUR 1.10 --json
 bloodmoney fx set RSD 1/109 --json
 bloodmoney currencies add TRY --exponent 2 --symbol "₺" --name "Turkish Lira" --kind fiat --json
@@ -135,6 +136,7 @@ bloodmoney currencies remove CHF --dry-run --json
 ```
 
 - `accounts rename ACCOUNT NAME` changes only the name; the ID, balance and history stay. Use it when the user wants another name, never a new account. A name that another account has, archived ones included, is refused with `duplicate`.
+- Every category has an icon and a color in the app. When you add one, pick a fitting `--icon` and `--color`; `categories style CATEGORY` changes them later. Colors: `blue`, `teal`, `green`, `lime`, `yellow`, `orange`, `pink`, `violet`, `gray`. Icons are SF Symbols names from a fixed list (`cart`, `house`, `car`, `pawprint`, `gift`, `dumbbell`…); an unknown one is refused with the whole list. Restyle a category only when the user asks.
 - `currencies remove CODE` deletes a currency and its saved rates. The base currency and any currency an account has, archived ones included, are refused with `invalid-state`, and the message names the accounts. Never archive an account or move money to get around that.
 
 ## Voiding a transaction (append-only)

@@ -38,6 +38,8 @@ pub enum Modal {
     Account
     Rename
     Currency
+    /// Opened from the quick entry, and closing it goes back there.
+    Category
 }
 
 /// The one dropdown that can be open.
@@ -71,7 +73,6 @@ pub enum Field {
     QuickDate
     QuickPayee
     QuickNote
-    QuickNewCategory
     AccountName
     AccountOpening
     AccountInstitution
@@ -83,6 +84,7 @@ pub enum Field {
     CurrencyName
     CurrencySymbol
     CurrencyRate
+    CategoryName
 }
 
 @derive(Copy, Eq)
@@ -134,7 +136,6 @@ pub enum Msg {
 
     QuickOpen
     QuickSetKind { ix: u64 }
-    QuickAddCategory
     QuickSubmit
 
     AccountOpen
@@ -155,6 +156,12 @@ pub enum Msg {
     CurrencyRemoveAsk { code: str }
     CurrencyRemoveCancel
     CurrencyRemoveConfirm { code: str }
+
+    CategoryNew
+    CategoryEdit { id: i64 }
+    CategoryIcon { name: str }
+    CategoryColor { name: str }
+    CategorySubmit
 
     CopyPrompt { text: str, label: str }
     RevealDb
@@ -232,8 +239,6 @@ pub struct State {
     pub quick_date: ui.TextField = ui.TextField {}
     pub quick_payee: ui.TextField = ui.TextField {}
     pub quick_note: ui.TextField = ui.TextField {}
-    pub quick_new_cat: ui.TextField = ui.TextField {}
-    pub quick_new_cat_error: str = ""
     pub quick_hint: Option<Hint> = .None
 
     pub account_type_ix: u64 = 0u64
@@ -243,6 +248,12 @@ pub struct State {
     pub account_institution: ui.TextField = ui.TextField {}
     /// The account whose name is being edited, in `account_name`.
     pub rename_id: i64 = 0i64
+
+    /// The category being changed; 0 while adding one.
+    pub category_id: i64 = 0i64
+    pub category_name: ui.TextField = ui.TextField {}
+    pub category_icon: str = ""
+    pub category_color: str = ""
 
     pub currency_decimals_ix: u64 = 0u64
     pub currency_code: ui.TextField = ui.TextField {}
@@ -319,6 +330,16 @@ priv fn quick_category(s: State) -> Option<bm.core.CategoryInfo> {
         if c.id == want { return .Some(c.clone()) }
     }
     cats.get_cloned(0u64)
+}
+
+priv fn find_category(s: State, id: i64) -> Option<bm.core.CategoryInfo> {
+    for c in s.data.expense_cats {
+        if c.id == id { return .Some(c.clone()) }
+    }
+    for c in s.data.income_cats {
+        if c.id == id { return .Some(c.clone()) }
+    }
+    .None
 }
 
 priv fn find_currency(s: State, code: str) -> Option<bm.core.Currency> {

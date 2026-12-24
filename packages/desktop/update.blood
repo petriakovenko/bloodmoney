@@ -11,7 +11,6 @@ priv fn close_overlays(mut s: State) {
     s.modal = .None
     s.pick = .None
     s.modal_error = ""
-    s.quick_new_cat_error = ""
 }
 
 // ---- Quick entry ----
@@ -26,7 +25,6 @@ priv fn open_quick(mut s: State, mut cmds: ui.Cmds<Msg>, kind: QuickKind) needs 
     s.quick_received.set("")
     s.quick_payee.set("")
     s.quick_note.set("")
-    s.quick_new_cat.set("")
     s.quick_date.set(s.data.today.clone())
     refresh_quick_hint(mut s)
     cmds.focus(sheet_field("r1", "amount"))
@@ -139,26 +137,55 @@ priv fn submit_quick(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std.s
     if s.sync_ok { show_toast(mut s, mut cmds, done, true) }
 }
 
-priv fn add_quick_category(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std.sys.Clock } {
-    let name = s.quick_new_cat.value.trim()
-    if name.is_empty() {
-        s.quick_new_cat_error = "Type a name first."
+// ---- Categories ----
+
+/// `id` 0 starts a new category of the kind the quick entry is about.
+priv fn open_category(mut s: State, mut cmds: ui.Cmds<Msg>, id: i64) {
+    let found = find_category(s, id)
+    s.pick = .None
+    s.modal = .Category
+    s.modal_error = ""
+    s.category_name.set("")
+    if found is .Some(c) {
+        s.category_id = c.id
+        s.category_icon = c.icon.clone()
+        s.category_color = c.color.clone()
         return
     }
     let is_income = s.quick_kind == .Income
-    let added = try {
-        bm.store.add_category(name, if is_income { "income" } else { "expense" }, "Custom")?
+    s.category_id = 0i64
+    s.category_icon = if is_income { "banknote" } else { "tag" }
+    s.category_color = if is_income { "green" } else { "gray" }
+    cmds.focus(sheet_field("name", ""))
+}
+
+/// Back to the entry the category was needed for, with everything typed there still in place.
+priv fn return_to_quick(mut s: State) needs { sql.Db, std.sys.Clock } {
+    s.modal = .Quick
+    s.modal_error = ""
+    refresh_quick_hint(mut s)
+}
+
+priv fn submit_category(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std.sys.Clock } {
+    let is_income = s.quick_kind == .Income
+    let saved = try {
+        if s.category_id > 0i64 {
+            bm.store.style_category("id:${s.category_id}", s.category_icon, s.category_color)?
+        } else {
+            bm.store.add_category(s.category_name.value, if is_income { "income" } else { "expense" }, "Custom", s.category_icon, s.category_color)?
+        }
     } catch {
         e => {
-            s.quick_new_cat_error = bm.core.format_error(e)
+            s.modal_error = bm.core.format_error(e)
             return
         }
     }
-    s.quick_new_cat.set("")
-    s.quick_new_cat_error = ""
-    if is_income { s.quick_income_cat_id = added.id } else { s.quick_expense_cat_id = added.id }
-    s.pick = .None
+    // A new category was wanted for this entry; a restyled one may not be.
+    if s.category_id == 0i64 {
+        if is_income { s.quick_income_cat_id = saved.id } else { s.quick_expense_cat_id = saved.id }
+    }
     reload(mut s, mut cmds)
+    return_to_quick(mut s)
 }
 
 // ---- Accounts, balances, currencies ----
@@ -395,7 +422,6 @@ priv fn apply_edit(mut s: State, mut cmds: ui.Cmds<Msg>, field: Field, move chan
         .QuickDate => s.quick_date.apply_change(change)
         .QuickPayee => s.quick_payee.apply_change(change)
         .QuickNote => s.quick_note.apply_change(change)
-        .QuickNewCategory => s.quick_new_cat.apply_change(change)
         .AccountName => s.account_name.apply_change(change)
         .AccountOpening => s.account_opening.apply_change(change)
         .AccountInstitution => s.account_institution.apply_change(change)
@@ -407,6 +433,7 @@ priv fn apply_edit(mut s: State, mut cmds: ui.Cmds<Msg>, field: Field, move chan
         .CurrencyName => s.currency_name.apply_change(change)
         .CurrencySymbol => s.currency_symbol.apply_change(change)
         .CurrencyRate => s.currency_rate.apply_change(change)
+        .CategoryName => s.category_name.apply_change(change)
     }
     after_edit(mut s, mut cmds, field)
 }
@@ -419,7 +446,6 @@ priv fn after_edit(mut s: State, mut cmds: ui.Cmds<Msg>, field: Field) needs { s
             s.modal_error = ""
             refresh_quick_hint(mut s)
         }
-        .QuickNewCategory => s.quick_new_cat_error = ""
         .BalanceTarget | .BalanceDate => s.balance_result = .None
         .FxRate => s.fx_error = ""
         _ => s.modal_error = ""
@@ -495,15 +521,9 @@ priv fn handle_update(
             if screen == .Agent { refresh_agent_status(mut s) }
         }
         Msg.Edit { field, change } => apply_edit(mut s, mut cmds, field, move change)
-        Msg.CloseModal => close_overlays(mut s)
-        Msg.TogglePick { pick } => {
-            s.pick = if s.pick == pick { .None } else { pick }
-            s.quick_new_cat_error = ""
-        }
-        Msg.ClosePick => {
-            s.pick = .None
-            s.quick_new_cat_error = ""
-        }
+        Msg.CloseModal => if s.modal == .Category { return_to_quick(mut s) } else { close_overlays(mut s) }
+        Msg.TogglePick { pick } => s.pick = if s.pick == pick { .None } else { pick }
+        Msg.ClosePick => s.pick = .None
         Msg.PickId { pick, id } => choose_id(mut s, mut cmds, pick, id)
         Msg.PickCode { pick, code } => choose_code(mut s, pick, code)
         Msg.ToastClose => s.toast = .None
@@ -552,8 +572,13 @@ priv fn handle_update(
             s.modal_error = ""
             refresh_quick_hint(mut s)
         }
-        Msg.QuickAddCategory => add_quick_category(mut s, mut cmds)
         Msg.QuickSubmit => submit_quick(mut s, mut cmds)
+
+        Msg.CategoryNew => open_category(mut s, mut cmds, 0i64)
+        Msg.CategoryEdit { id } => open_category(mut s, mut cmds, id)
+        Msg.CategoryIcon { name } => s.category_icon = name
+        Msg.CategoryColor { name } => s.category_color = name
+        Msg.CategorySubmit => submit_category(mut s, mut cmds)
 
         Msg.AccountOpen => open_account(mut s, mut cmds)
         Msg.AccountType { ix } => s.account_type_ix = ix

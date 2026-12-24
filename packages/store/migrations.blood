@@ -151,6 +151,30 @@ BEGIN
     SELECT RAISE(ABORT, 'bloodmoney: balance snapshots are immutable');
 END;
 """,
+        },
+        sql.Migration {
+            version: 3i64,
+            name: "category_icons",
+            up: """
+ALTER TABLE categories ADD COLUMN icon TEXT NOT NULL DEFAULT 'tag';
+ALTER TABLE categories ADD COLUMN color TEXT NOT NULL DEFAULT 'gray';
+
+UPDATE categories SET icon = 'banknote', color = 'green' WHERE kind = 'income';
+UPDATE categories SET icon = 'cart', color = 'lime' WHERE kind = 'expense' AND name = 'Groceries';
+UPDATE categories SET icon = 'fork.knife', color = 'orange' WHERE kind = 'expense' AND name = 'Dining';
+UPDATE categories SET icon = 'cup.and.saucer', color = 'orange' WHERE kind = 'expense' AND name = 'Coffee';
+UPDATE categories SET icon = 'house', color = 'blue' WHERE kind = 'expense' AND name = 'Housing';
+UPDATE categories SET icon = 'bolt', color = 'yellow' WHERE kind = 'expense' AND name = 'Utilities';
+UPDATE categories SET icon = 'car', color = 'teal' WHERE kind = 'expense' AND name = 'Transport';
+UPDATE categories SET icon = 'bag', color = 'pink' WHERE kind = 'expense' AND name = 'Shopping';
+UPDATE categories SET icon = 'cross.case', color = 'pink' WHERE kind = 'expense' AND name = 'Health';
+UPDATE categories SET icon = 'film', color = 'violet' WHERE kind = 'expense' AND name = 'Entertainment';
+UPDATE categories SET icon = 'repeat', color = 'violet' WHERE kind = 'expense' AND name = 'Subscriptions';
+UPDATE categories SET icon = 'airplane', color = 'teal' WHERE kind = 'expense' AND name = 'Travel';
+UPDATE categories SET icon = 'briefcase' WHERE kind = 'income' AND name = 'Salary';
+UPDATE categories SET icon = 'laptopcomputer' WHERE kind = 'income' AND name = 'Freelance';
+UPDATE categories SET icon = 'percent' WHERE kind = 'income' AND name = 'Interest';
+""",
         }
     ]
 }

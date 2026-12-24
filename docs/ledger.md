@@ -87,8 +87,8 @@ refuses to open when one no longer matches. So a released migration is never
 edited, not even its whitespace: schema changes are new entries in
 `migrations()`. A test pins the checksums.
 
-The app applies new migrations when it opens a ledger, and the command does on
-`bloodmoney init`.
+The app and the command apply new migrations when they open an older ledger.
+Entries and balances stay as they are.
 
 Each write also raises a revision number in the `meta` table. The app checks it
 every 1.5 seconds, which is how changes made by the command appear on screen.

@@ -8,7 +8,7 @@ priv fn balance_label(a: bm.core.AccountInfo) -> str {
 priv fn draw_balance_form(s: State, acct: bm.core.AccountInfo, p: Palette, mut v: ui.View<Msg>) {
     v.col("form", ui.Box { w: .Fill, gap: SHEET_GAP, pad: ui.Insets.all(16.0), style: card_style(p, mut v) }) { mut v =>
         v.row("r1", ui.Box { gap: 10.0 }) { mut v =>
-            draw_select(p, mut v, "acct", "Account", .Fill, "${acct.name}  ·  ${account_balance_text(acct)}", s.pick == .BalanceAccount, .BalanceAccount)
+            draw_select(p, mut v, "acct", "Account", .Fill, "${acct.name}  ·  ${account_balance_text(acct)}", .None, s.pick == .BalanceAccount, .BalanceAccount)
             draw_field(p, mut v, "date", "As of", .Fixed { pt: 132.0 }, "YYYY-MM-DD", s.balance_date, .BalanceDate, .Some(Msg.BalanceSet))
         }
         v.row("r2", ui.Box { gap: 10.0 }) { mut v =>

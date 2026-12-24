@@ -31,6 +31,12 @@ buttons, fields, menus and sheets. Look there before drawing anything by hand.
 9. **One grid on Overview.** Three equal columns; a card takes one or two. Cards
    side by side have the same height and their titles inside, on one line.
 
+10. **Category colors belong to categories.** Money spent or received shows its
+    category as a tile: an icon on a faint tint of the same color, and the same
+    color in its spending bar. Transfers and corrections get a gray tile. Use
+    `draw_category_tile` and `draw_tx_tile`; the icons and colors on offer are in
+    `packages/core`.
+
 Text is English in sentence case, without exclamation marks.
 
 ## Keyboard

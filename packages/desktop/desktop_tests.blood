@@ -104,9 +104,10 @@ test "date filter, FX edits and a purchase in another currency keep the totals r
         assert s.quick_hint is .Some(h) && h.ok && h.text.contains("$20.00")
 
         send(mut s, Msg.TogglePick { pick: .QuickCategory })
-        s.quick_new_cat.set("Gym & Sport")
-        send(mut s, Msg.QuickAddCategory)
-        assert s.pick == .None
+        send(mut s, Msg.CategoryNew)
+        s.category_name.set("Gym & Sport")
+        send(mut s, Msg.CategorySubmit)
+        assert s.pick == .None && s.modal == .Quick
         assert quick_category(s) is .Some(c) && c.name == "Gym & Sport"
 
         send(mut s, Msg.QuickSubmit)
@@ -361,6 +362,62 @@ test "every screen and sheet draws, also on an empty ledger" {
     }
 }
 
+test "a category gets its icon without losing the entry being typed" {
+    provide { TestHost } {
+        let s = seeded()?
+        let groceries = s.rows[0u64].category_id
+        assert find_category(s, groceries) is .Some(c) && c.name == "Groceries" && c.icon == "cart"
+        let w = open_scene(s, 900.0, 600.0)
+        defer w.close()
+        press(mut w, mut s, .Char { ch: 'n' }, CMD)
+        w.input_with(mut s, .Commit { text: "25" }, draw_main, on_msg)
+        send(mut s, Msg.TogglePick { pick: .QuickCategory })
+        w.invalidate()
+        settle(mut w, s)
+
+        // The pencil edits a category and doesn't choose it.
+        let before = match quick_category(s) { .Some(c) => c.id, .None => 0i64 }
+        assert before != groceries
+        let ix: u64 = 0u64
+        for i in 0u64..s.data.expense_cats.len() {
+            if s.data.expense_cats[i].id == groceries { ix = i }
+        }
+        let menu = ui.key("root").child("modal").child("menu_place").child("anchor").child("at").child("menu")
+        let .Some(pencil) = w.rect_of(menu.child("list").child("items").child("i_$ix").child("edit")) else { assert false; return }
+        click(mut w, mut s, pencil.x + (pencil.w * 0.5), pencil.y + (pencil.h * 0.5))
+        assert s.modal == .Category && s.category_id == groceries && s.category_icon == "cart"
+
+        // Every icon and color fits into the smallest window.
+        let sheet = ui.key("root").child("modal").child("place").child("sheet")
+        let .Some(box) = w.rect_of(sheet) else { assert false; return }
+        assert box.y + box.h <= 600.0
+        let .Some(leaf) = w.rect_of(sheet.child("icons").child("r_2").child("i_leaf")) else { assert false; return }
+        click(mut w, mut s, leaf.x + 10.0, leaf.y + 10.0)
+        let .Some(teal) = w.rect_of(sheet.child("colors").child("dots").child("c_teal")) else { assert false; return }
+        click(mut w, mut s, teal.x + 14.0, teal.y + 14.0)
+        press(mut w, mut s, .Enter, CMD)
+        assert s.modal == .Quick && s.quick_amount.value == "25"
+        assert find_category(s, groceries) is .Some(c) && c.icon == "leaf" && c.color == "teal"
+        assert quick_category(s) is .Some(c) && c.id == before
+
+        // A new one starts plain, needs a name and is chosen for the entry.
+        send(mut s, Msg.CategoryNew)
+        w.invalidate()
+        settle(mut w, s)
+        press(mut w, mut s, .Enter, CMD)
+        assert s.modal == .Category && !s.modal_error.is_empty()
+        press(mut w, mut s, .Escape, PLAIN)
+        assert s.modal == .Quick && s.quick_amount.value == "25"
+        send(mut s, Msg.CategoryNew)
+        s.category_name.set("Pets")
+        send(mut s, Msg.CategoryIcon { name: "pawprint" })
+        send(mut s, Msg.CategorySubmit)
+        assert s.modal == .Quick
+        assert quick_category(s) is .Some(c) && c.name == "Pets" && c.icon == "pawprint" && c.color == "gray"
+        send(mut s, Msg.QuickSubmit)
+        assert s.modal == .None && s.rows[0u64].category == "Pets"
+    }
+}
 test "voiding asks first and then leaves the totals as if it never happened" {
     provide { TestHost } {
         let s = seeded()?

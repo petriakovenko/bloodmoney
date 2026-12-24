@@ -36,6 +36,8 @@ pub struct TxRowVM {
     pub payee: str
     pub subtitle: str
     pub category: str
+    /// 0 for entries that have no category.
+    pub category_id: i64
     pub account: str
     pub amount_text: str
     /// What arrived, for a transfer between two currencies; blank otherwise.
@@ -47,6 +49,7 @@ pub struct TxRowVM {
 
 @derive(Show)
 pub struct CategoryBarVM {
+    pub category_id: i64
     pub name: str
     pub group_name: str
     pub amount_text: str
@@ -301,6 +304,7 @@ pub fn format_tx_row(tx: bm.core.TxItem) -> TxRowVM {
         payee,
         subtitle: tx.note.clone(),
         category: cat_label,
+        category_id: tx.category_id,
         account: acct_label,
         amount_text: amt_txt,
         received_text: if two_sided && tx.to_currency != tx.currency {
@@ -493,6 +497,7 @@ pub fn build_overview_vm(
             0.0
         }
         bars.push(CategoryBarVM {
+            category_id: r.category_id,
             name: r.category_name.clone(),
             group_name: r.group_name.clone(),
             amount_text: bm.core.format_money(r.amount_minor, cats.base_currency, cats.base_exponent, cats.base_symbol),

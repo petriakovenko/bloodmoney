@@ -262,7 +262,7 @@ pub fn preview_currency_conversion(
 
 // ---- Ledger creation ----
 
-priv fn seed_category(name: str, kind: str, group_name: str, base_code: str, ts: i64) needs { sql.Db } fails { bm.core.Error } {
+priv fn seed_category(name: str, kind: str, group_name: str, icon: str, color: str, base_code: str, ts: i64) needs { sql.Db } fails { bm.core.Error } {
     let acct_name = category_account_name(name, kind)
     let _ = db_exec(
         "INSERT OR IGNORE INTO accounts(name, account_type, currency, created_at) VALUES(?, ?, ?, ?)",
@@ -273,9 +273,26 @@ priv fn seed_category(name: str, kind: str, group_name: str, base_code: str, ts:
         [sql.text(acct_name), sql.text(kind)],
     )?
     let _ = db_exec(
-        "INSERT OR IGNORE INTO categories(name, kind, group_name, account_id) VALUES(?, ?, ?, ?)",
-        [sql.text(name), sql.text(kind), sql.text(group_name), sql.int(acct_id)],
+        "INSERT OR IGNORE INTO categories(name, kind, group_name, icon, color, account_id) VALUES(?, ?, ?, ?, ?, ?)",
+        [sql.text(name), sql.text(kind), sql.text(group_name), sql.text(icon), sql.text(color), sql.int(acct_id)],
     )?
+}
+
+priv fn schema_is_current() -> bool needs { sql.Db } fails { bm.core.Error } {
+    let have = db_scalar<i64>("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [])?
+    for m in migrations() {
+        if m.version > have { return false }
+    }
+    true
+}
+
+/// Bring an existing ledger up to the current schema. A ledger that is current is only read.
+pub fn upgrade_ledger() needs { sql.Db } fails { bm.core.Error } {
+    if schema_is_current()? { return }
+    try { let _ = sql.migrate(migrations())? } catch {
+        // The app and the command may notice an old ledger at the same moment; one of them wins.
+        e => if !schema_is_current()? { fail map_sql_err(e) }
+    }
 }
 
 /// Create the ledger, or bring an existing one up to the current schema. Safe to call every start.
@@ -310,15 +327,17 @@ pub fn init_ledger(ledger_name: str, base_currency: str) needs { sql.Db, std.sys
                 )?
             }
             for cat in [
-                ("Groceries", "Food"), ("Dining", "Food"), ("Coffee", "Food"),
-                ("Housing", "Living"), ("Utilities", "Living"), ("Transport", "Transport"),
-                ("Shopping", "Lifestyle"), ("Health", "Living"), ("Entertainment", "Lifestyle"),
-                ("Subscriptions", "Living"), ("Travel", "Lifestyle"), ("Uncategorized", "Other"),
+                ("Groceries", "Food", "cart", "lime"), ("Dining", "Food", "fork.knife", "orange"),
+                ("Coffee", "Food", "cup.and.saucer", "orange"), ("Housing", "Living", "house", "blue"),
+                ("Utilities", "Living", "bolt", "yellow"), ("Transport", "Transport", "car", "teal"),
+                ("Shopping", "Lifestyle", "bag", "pink"), ("Health", "Living", "cross.case", "pink"),
+                ("Entertainment", "Lifestyle", "film", "violet"), ("Subscriptions", "Living", "repeat", "violet"),
+                ("Travel", "Lifestyle", "airplane", "teal"), ("Uncategorized", "Other", "tag", "gray"),
             ] {
-                seed_category(cat.0, "expense", cat.1, base, ts)?
+                seed_category(cat.0, "expense", cat.1, cat.2, cat.3, base, ts)?
             }
-            for cat in [("Salary", "Work"), ("Freelance", "Work"), ("Interest", "Finance"), ("Other Income", "Other")] {
-                seed_category(cat.0, "income", cat.1, base, ts)?
+            for cat in [("Salary", "Work", "briefcase"), ("Freelance", "Work", "laptopcomputer"), ("Interest", "Finance", "percent"), ("Other Income", "Other", "banknote")] {
+                seed_category(cat.0, "income", cat.1, cat.2, "green", base, ts)?
             }
             if base == "USD" {
                 // Dated at the epoch so any rate the user sets takes precedence.

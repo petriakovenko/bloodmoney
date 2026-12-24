@@ -1,10 +1,12 @@
-/// The sheets: quick entry, add account, rename account, add currency.
+/// The sheets: quick entry, add account, rename account, add currency, category.
 namespace bm.desktop
 
 priv const QUICK_W: f32 = 548.0
 priv const ACCOUNT_W: f32 = 484.0
 priv const RENAME_W: f32 = 420.0
 priv const CURRENCY_W: f32 = 460.0
+priv const CATEGORY_W: f32 = 420.0
+priv const ICONS_ACROSS: u64 = 8
 priv const SEGMENTS_H: f32 = 30.0
 priv const QUICK_DATE_W: f32 = 132.0
 priv const QUICK_CURRENCY_W: f32 = 104.0
@@ -40,7 +42,7 @@ priv fn draw_quick_fields(s: State, acct: bm.core.AccountInfo, p: Palette, mut v
     v.row("r1", ui.Box { gap: COL_GAP }) { mut v =>
         let label = if s.quick_kind == .Balance { balance_label(acct) } else if crosses { "Sent (${acct.currency})" } else { "Amount (${entry.code})" }
         draw_field(p, mut v, "amount", label, .Fill, "0.00", s.quick_amount, .QuickAmount, .Some(Msg.QuickSubmit))
-        if is_flow { draw_select(p, mut v, "currency", "Currency", .Fixed { pt: QUICK_CURRENCY_W }, entry.code, s.pick == .QuickCurrency, .QuickCurrency) }
+        if is_flow { draw_select(p, mut v, "currency", "Currency", .Fixed { pt: QUICK_CURRENCY_W }, entry.code, .None, s.pick == .QuickCurrency, .QuickCurrency) }
         if crosses {
             let code = match quick_to_account(s) { .Some(to) => to.currency, .None => "" }
             draw_field(p, mut v, "received", "Received ($code)", .Fill, "By rate", s.quick_received, .QuickReceived, .Some(Msg.QuickSubmit))
@@ -51,14 +53,14 @@ priv fn draw_quick_fields(s: State, acct: bm.core.AccountInfo, p: Palette, mut v
         draw_line(mut v, "hint", h.text, 12.0, ui.FACE_REGULAR, if h.ok { p.quiet } else { p.warn }, .Left, .Fill, HINT_H)
     }
     v.row("r2", ui.Box { gap: COL_GAP }) { mut v =>
-        draw_select(p, mut v, "account", if s.quick_kind == .Transfer { "From" } else { "Account" }, .Fill, "${acct.name} (${acct.currency})", s.pick == .QuickAccount, .QuickAccount)
+        draw_select(p, mut v, "account", if s.quick_kind == .Transfer { "From" } else { "Account" }, .Fill, "${acct.name} (${acct.currency})", .None, s.pick == .QuickAccount, .QuickAccount)
         if s.quick_kind == .Transfer {
             let to_text = match quick_to_account(s) { .Some(to) => "${to.name} (${to.currency})", .None => "No other account" }
-            draw_select(p, mut v, "to", "To", .Fill, to_text, s.pick == .QuickToAccount, .QuickToAccount)
+            draw_select(p, mut v, "to", "To", .Fill, to_text, .None, s.pick == .QuickToAccount, .QuickToAccount)
         }
         if is_flow {
             let cat_text = match quick_category(s) { .Some(c) => c.name, .None => "No categories" }
-            draw_select(p, mut v, "category", "Category", .Fill, cat_text, s.pick == .QuickCategory, .QuickCategory)
+            draw_select(p, mut v, "category", "Category", .Fill, cat_text, quick_category(s), s.pick == .QuickCategory, .QuickCategory)
         }
     }
     if s.quick_kind != .Balance {
@@ -72,22 +74,17 @@ priv fn draw_quick_fields(s: State, acct: bm.core.AccountInfo, p: Palette, mut v
     draw_field(p, mut v, "note", "Note (optional)", .Fill, "Anything to remember", s.quick_note, .QuickNote, .Some(Msg.QuickSubmit))
 }
 
-/// Category list with a field at the bottom that adds a new one.
+/// Category list with a pencil in each row and a way to add a new one at the bottom.
 priv fn draw_category_menu(s: State, p: Palette, mut v: ui.View<Msg>, w: f32) {
     let cats = quick_categories(s)
     let chosen: i64 = match quick_category(s) { .Some(c) => c.id, .None => 0i64 }
     let items: Vec<MenuItem> = []
-    for c in cats { items.push(MenuItem { label: c.name.clone(), detail: "", selected: c.id == chosen }) }
+    for c in cats { items.push(MenuItem { label: c.name.clone(), detail: "", selected: c.id == chosen, category: .Some(c.clone()) }) }
     draw_menu(p, mut v, .Fixed { pt: w }, items, |i| Msg.PickId { pick: .QuickCategory, id: cats[i].id }) { mut v =>
         draw_hairline(p, mut v, "div")
-        v.row("new", ui.Box { w: .Fill, gap: 6.0, align: .Center }) { mut v =>
-            draw_input(p, mut v, "in", "New category", s.quick_new_cat, .QuickNewCategory, BTN_H, .Some(Msg.QuickAddCategory))
-            btn(p, mut v, "add", .Subtle, "Add", Msg.QuickAddCategory)
-        }
-        draw_error(p, mut v, "err", s.quick_new_cat_error)
+        sym_btn(p, mut v, "new", .Ghost, "plus", "New category", false, Msg.CategoryNew)
     }
 }
-
 priv fn draw_quick_menu(s: State, acct: bm.core.AccountInfo, p: Palette, mut v: ui.View<Msg>) {
     let inner = QUICK_W - (SHEET_PAD * 2.0)
     let half = (inner - COL_GAP) * 0.5
@@ -147,7 +144,7 @@ priv fn draw_account_sheet(s: State, p: Palette, mut v: ui.View<Msg>) {
             ui.kit.segments(mut v, "seg", ["Money I have", "Money I owe"], s.account_type_ix, inner, .Dark, |ix| Msg.AccountType { ix })
         }
         let cur_text = match currency { .Some(c) => "${c.code} · ${c.name}", .None => "Choose a currency" }
-        draw_select(p, mut v, "currency", "Currency", .Fill, cur_text, s.pick == .AccountCurrency, .AccountCurrency)
+        draw_select(p, mut v, "currency", "Currency", .Fill, cur_text, .None, s.pick == .AccountCurrency, .AccountCurrency)
         v.row("r", ui.Box { gap: COL_GAP }) { mut v =>
             draw_field(p, mut v, "opening", if s.account_type_ix == 1u64 { "Owed today" } else { "Balance today" }, .Fill, "0.00", s.account_opening, .AccountOpening, .Some(Msg.AccountSubmit))
             draw_field(p, mut v, "institution", "Bank (optional)", .Fill, "Chase, Revolut", s.account_institution, .AccountInstitution, .Some(Msg.AccountSubmit))
@@ -191,5 +188,58 @@ priv fn draw_currency_sheet(s: State, p: Palette, mut v: ui.View<Msg>) {
             ui.kit.segments(mut v, "seg", ["2 (most money)", "0 (whole units)", "8 (crypto)"], s.currency_decimals_ix, CURRENCY_W - (SHEET_PAD * 2.0), .Dark, |ix| Msg.CurrencyDecimals { ix })
         }
         draw_sheet_actions(p, mut v, s.modal_error, "Add currency", true, Msg.CurrencySubmit)
+    }, { mut _v => () })
+}
+
+// ---- Category ----
+
+/// Name, icon and color of a new category, or the icon and color of an existing one.
+priv fn draw_category_sheet(s: State, p: Palette, mut v: ui.View<Msg>) {
+    let editing = find_category(s, s.category_id)
+    let title = match editing { .Some(c) => "Icon for ${c.name}", .None => "New category" }
+    let ink = category_ink(p, s.category_color)
+    draw_sheet(p, mut v, title, CATEGORY_W, false, Msg.CategorySubmit, { mut v =>
+        if editing.is_none() {
+            draw_field(p, mut v, "name", "Name", .Fill, "Pets, Kids, Gifts", s.category_name, .CategoryName, .Some(Msg.CategorySubmit))
+        }
+        v.col("icons", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            draw_label(p, mut v, "Icon")
+            let icons = bm.core.category_icons()
+            let cell = (CATEGORY_W - (SHEET_PAD * 2.0) - (6.0 * (ICONS_ACROSS - 1u64).to_f32())) / ICONS_ACROSS.to_f32()
+            for r in 0u64..((icons.len() + ICONS_ACROSS - 1u64) / ICONS_ACROSS) {
+                v.row("r_$r", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+                    for i in (r * ICONS_ACROSS)..std.num.min((r + 1u64) * ICONS_ACROSS, icons.len()) {
+                        let name = icons[i]
+                        let on = name == s.category_icon
+                        let st = v.style(ui.Style {
+                            bg: .Some(if on { ink.with_alpha(TINT) } else { p.input_bg }),
+                            hover_bg: .Some(if on { ink.with_alpha(TINT) } else { p.pill_active }),
+                            border: .Some(if on { ink } else { p.border }),
+                            border_w: 1.0,
+                            radius: 8.0,
+                        })
+                        v.row("i_$name", ui.Box { w: .Fixed { pt: cell }, h: .Fixed { pt: 38.0 }, align: .Center, justify: .Center, style: st }) { mut v =>
+                            v.on_click(Msg.CategoryIcon { name: name.clone() })
+                            v.describe(0u8, name)
+                            draw_icon(mut v, "ic", name, 15.0, if on { ink } else { p.quiet })
+                        }
+                    }
+                }
+            }
+        }
+        v.col("colors", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            draw_label(p, mut v, "Color")
+            v.row("dots", ui.Box { w: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                for name in bm.core.category_colors() {
+                    let ring = v.style(ui.Style { border: .Some(if name == s.category_color { p.text } else { ui.Color.clear() }), hover_border: .Some(if name == s.category_color { p.text } else { p.faint }), border_w: 1.5, radius: 14.0 })
+                    v.row("c_$name", ui.Box { w: .Fixed { pt: 28.0 }, h: .Fixed { pt: 28.0 }, align: .Center, justify: .Center, style: ring }) { mut v =>
+                        v.on_click(Msg.CategoryColor { name: name.clone() })
+                        v.describe(0u8, name)
+                        v.rect("dot", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, style: v.style(ui.Style { bg: .Some(category_ink(p, name)), radius: 10.0 }) })
+                    }
+                }
+            }
+        }
+        draw_sheet_actions(p, mut v, s.modal_error, if editing.is_some() { "Save" } else { "Add category" }, true, Msg.CategorySubmit)
     }, { mut _v => () })
 }

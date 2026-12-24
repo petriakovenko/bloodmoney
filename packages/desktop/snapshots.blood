@@ -117,6 +117,16 @@ priv fn snap_all(mut r: ui.app.Runner<Win, Msg>, mut st: State, cam: Camera) nee
     act(mut r, mut st, cam, Msg.CurrencyRemoveAsk { code: "CHF" })
     snap(mut r, mut st, cam, "21-currency-remove")
     act(mut r, mut st, cam, Msg.CurrencyRemoveCancel)
+    act(mut r, mut st, cam, Msg.Go { screen: .Overview })
+    act(mut r, mut st, cam, Msg.QuickOpen)
+    act(mut r, mut st, cam, Msg.CategoryNew)
+    act(mut r, mut st, cam, Msg.CategoryIcon { name: "pawprint" })
+    act(mut r, mut st, cam, Msg.CategoryColor { name: "violet" })
+    st.category_name.set("Pets")
+    snap(mut r, mut st, cam, "22-new-category")
+    act(mut r, mut st, cam, Msg.CategoryEdit { id: st.data.expense_cats[0u64].id })
+    snap(mut r, mut st, cam, "23-category-icon")
+    act(mut r, mut st, cam, Msg.Go { screen: .Overview })
 }
 
 priv fn show_toast_now(mut s: State, text: str) {

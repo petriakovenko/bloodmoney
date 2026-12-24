@@ -303,8 +303,8 @@ test "selectors never guess between a name, an ID and a card number" {
         let _ = add_account("Наличные", "asset", "RSD", "", "", 0i64, "", "test")?
         assert resolve_account("наличные")?.name == "Наличные"
         assert (try add_account("НАЛИЧНЫЕ", "asset", "RSD", "", "", 0i64, "", "test")) is .Err(bm.core.Error.DuplicateName { .. })
-        let _ = add_category("Кофейня", "expense", "")?
-        assert (try add_category("кофейня", "expense", "")) is .Err(bm.core.Error.DuplicateName { .. })
+        let _ = add_category("Кофейня", "expense", "", "", "")?
+        assert (try add_category("кофейня", "expense", "", "", "")) is .Err(bm.core.Error.DuplicateName { .. })
         let _ = record_spend("наличные", "кофейня", 45000i64, "", "Кафана", "", "test", "")?
         assert list_transactions(0i64, "", "КАФАНА", "", "", false, 10i64)?.len() == 1u64
         assert list_transactions(0i64, "", "кофейня", "", "", false, 10i64)?.len() == 1u64
@@ -317,7 +317,7 @@ test "bad input is refused instead of recorded or ignored" {
         assert (try init_ledger("Strict", "EUR")) is .Err(bm.core.Error.BaseCurrencyLocked { .. })
         init_ledger("Strict", "")?
         init_ledger("Strict", "usd")?
-        assert (try add_category("  ", "expense", "")).is_err()
+        assert (try add_category("  ", "expense", "", "", "")).is_err()
         assert (try add_account(" ", "asset", "USD", "", "", 0i64, "", "test")).is_err()
         assert (try list_transactions(0i64, "bogus", "", "", "", false, 10i64)).is_err()
         assert (try list_categories("bogus", false)).is_err()
@@ -350,6 +350,7 @@ test "a released migration is never edited" {
     let released: Vec<(i64, str)> = [
         (1i64, "6de4d8c31a932cd050b37e71fe036ea53adbe8db727f0341f12060a66861eea9"),
         (2i64, "4a5ecb73ed8341b014b05e0a4d395779596651cfc33ca7ba1c6329fd942029b9"),
+        (3i64, "bd878a28f29d4eddc9bcb21963dfa9cef75b592dfed6751cb9121ba25be0eba1"),
     ]
     let all = migrations()
     assert all.len() >= released.len()
@@ -465,5 +466,73 @@ test "only a currency no account has can be removed" {
         for c in list_currencies()? { assert c.code != "GBP" }
         assert add_currency("GBP", 2u8, "fiat", "British Pound", "£")?.code == "GBP"
         for r in list_latest_fx_rates()? { assert r.quote_currency != "GBP" }
+    }
+}
+
+/// "Coffee cup.and.saucer orange" for each category, both kinds.
+priv fn category_looks() -> Vec<str> needs { sql.Db } fails { bm.core.Error } {
+    let out: Vec<str> = []
+    for c in list_categories("", true)? {
+        assert bm.core.category_icons().contains(c.icon) && bm.core.category_colors().contains(c.color)
+        out.push("${c.name} ${c.icon} ${c.color}")
+    }
+    out
+}
+
+test "an older ledger gets the same category icons as a new one" {
+    let fresh: Vec<str> = []
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("New", "USD")?
+        fresh = category_looks()?
+        assert fresh.len() == 16u64 && fresh.contains("Groceries cart lime")
+    }
+    provide { Dec24, sql.sqlite.Memory } {
+        let old: Vec<sql.Migration> = []
+        for m in migrations() {
+            if m.version < 3i64 { old.push(m.clone()) }
+        }
+        let _ = sql.migrate(old)?
+        let _ = sql.exec("INSERT INTO currencies(code, exponent, kind, name, symbol) VALUES('USD', 2, 'fiat', 'US Dollar', '$')", [])?
+        for look in fresh {
+            // All names but one are a single word.
+            let name = if look.starts_with("Other Income ") { "Other Income" } else { look.split(" ")[0u64].clone() }
+            let kind = if look.ends_with(" green") { "income" } else { "expense" }
+            let _ = sql.exec("INSERT INTO accounts(name, account_type, currency, created_at) VALUES(?, ?, 'USD', 0)", [sql.text(name), sql.text(kind)])?
+            let _ = sql.exec("INSERT INTO categories(name, kind, account_id) SELECT name, account_type, id FROM accounts WHERE name = ?", [sql.text(name)])?
+        }
+        let _ = sql.exec("INSERT INTO categories(name, kind, account_id) VALUES('Pets', 'expense', 1)", [])?
+
+        assert !schema_is_current()?
+        upgrade_ledger()?
+        assert schema_is_current()?
+        upgrade_ledger()?
+        let upgraded = category_looks()?
+        assert upgraded.len() == 17u64 && upgraded.contains("Pets tag gray")
+        for look in fresh { assert upgraded.contains(look) }
+    }
+}
+
+test "a category keeps the icon and color it is given" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Looks", "USD")?
+        let pets = add_category("Pets", "expense", "", " PawPrint ", "violet")?
+        assert pets.icon == "pawprint" && pets.color == "violet"
+        assert add_category("Kids", "expense", "", "", "")?.icon == "tag"
+        assert add_category("Gifts", "income", "", "", "")?.color == "green"
+
+        // One of the two may change alone. Nothing to change writes nothing.
+        let rev = get_rev()?
+        let styled = style_category("pets", "", "blue")?
+        assert styled.id == pets.id && styled.icon == "pawprint" && styled.color == "blue"
+        assert get_rev()? > rev
+        let after = get_rev()?
+        let _ = style_category("Pets", "pawprint", "blue")?
+        assert get_rev()? == after
+
+        assert (try style_category("Pets", "", "")).is_err()
+        assert (try style_category("Pets", "unicorn", "")).is_err()
+        assert (try add_category("Odd", "expense", "", "", "beige")).is_err()
+        assert (try resolve_category("Odd", "expense")).is_err()
+        assert resolve_category("Pets", "expense")?.color == "blue"
     }
 }

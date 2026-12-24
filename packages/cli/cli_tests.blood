@@ -99,6 +99,12 @@ test "names, ids and a second init" {
         assert run_line(db, "currencies remove CHF --yes") == 0u8
         assert run_line(db, "currencies remove CHF --yes") == 1u8
 
+        // A category takes an icon and a color the app knows, and nothing else.
+        assert run_line(db, "categories add Pets --icon pawprint --color violet") == 0u8
+        assert run_line(db, "categories style Pets --color blue") == 0u8
+        assert run_line(db, "categories style Pets --icon unicorn") != 0u8
+        assert run_line(db, "categories style Pets") != 0u8
+
         // Opening the same ledger again is fine; changing its base currency is not.
         assert run_line(db, "init") == 0u8
         assert run_line(db, "init --currency EUR") == 1u8

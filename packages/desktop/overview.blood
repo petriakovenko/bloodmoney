@@ -291,7 +291,7 @@ priv fn draw_recent(s: State, p: Palette, mut v: ui.View<Msg>, w: f32, h: f32) {
         for i in 0u64..std.num.min(rows.len(), LIST_ROWS) {
             let tx = rows[i]
             v.row("t_${tx.id}", panel_row(p, mut v, LIST_ROW_H, false)) { mut v =>
-                draw_icon(mut v, "ic", tx_symbol(tx.kind), 13.0, p.icon_dim)
+                draw_tx_tile(s, p, mut v, "ic", tx)
                 draw_name(p, mut v, tx.payee, "${bm.present.short_date_label(tx.date)} · ${tx.category} · ${tx.account}")
                 draw_txt(mut v, "a", bm.present.trim_zeros(tx.amount_text), 13.0, ui.FACE_TABULAR_MONO, tone_color(p, tx.tone), .Right, .Hug)
             }
@@ -301,30 +301,48 @@ priv fn draw_recent(s: State, p: Palette, mut v: ui.View<Msg>, w: f32, h: f32) {
 
 priv fn draw_categories(s: State, p: Palette, mut v: ui.View<Msg>, w: f32, h: f32) {
     let cats = s.data.overview.top_categories
-    let track = w - (CARD_PAD_X * 2.0)
+    let inner = w - (CARD_PAD_X * 2.0)
+    let side = inner - TILE - 10.0
+    // A narrow card has no room for a name beside its amount, so the amount goes beside the bar.
+    let narrow = side < 160.0
     let total = s.data.overview.month_expense_text
     draw_panel(p, mut v, "cats", w, h, "Spending this month", { mut v =>
         // The month's card above has the same total, so a narrow window can do without it here.
-        if 130.0 + (total.len().to_f32() * DIGIT_W) <= track {
+        if 130.0 + (total.len().to_f32() * DIGIT_W) <= inner {
             v.row("sum", ui.Box { w: .Hug, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => draw_txt(mut v, "t", total, 12.0, ui.FACE_TABULAR_MONO, p.quiet, .Right, .Hug) }
         }
     }) { mut v =>
         if cats.is_empty() { draw_panel_note(p, mut v, "Nothing spent yet.") }
         for i in 0u64..std.num.min(cats.len(), LIST_ROWS) {
             let c = cats[i]
-            v.col("c_$i", ui.Box { w: .Fill, h: .Fixed { pt: LIST_ROW_H }, gap: 8.0, justify: .Center, pad: ui.Insets.xy(CARD_PAD_X, 0.0) }) { mut v =>
-                v.row("r", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { mut v =>
-                    draw_line(mut v, "n", c.name, 13.0, ui.FACE_REGULAR, p.text, .Left, .Fill, 17.0)
-                    draw_txt(mut v, "a", c.amount_text, 13.0, ui.FACE_TABULAR_MONO, p.text, .Right, .Hug)
-                }
-                v.row("track", ui.Box { w: .Fixed { pt: track }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(p.hairline), radius: 2.0 }) }) { mut v =>
-                    v.rect("fill", ui.Box { w: .Fixed { pt: std.num.max(c.ratio * track, 4.0) }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(p.quiet), radius: 2.0 }) })
+            let ink = category_ink(p, match find_category(s, c.category_id) { .Some(cat) => cat.color, .None => "gray" })
+            v.row("c_$i", ui.Box { w: .Fill, h: .Fixed { pt: LIST_ROW_H }, gap: 10.0, align: .Center, pad: ui.Insets.xy(CARD_PAD_X, 0.0) }) { mut v =>
+                draw_category_tile(s, p, mut v, "ic", c.category_id)
+                v.col("b", ui.Box { w: .Fixed { pt: side }, gap: if narrow { 1.0 } else { 7.0 } }) { mut v =>
+                    v.row("r", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { mut v =>
+                        draw_line(mut v, "n", c.name, 13.0, ui.FACE_REGULAR, p.text, .Left, .Fill, 17.0)
+                        if !narrow { draw_txt(mut v, "a", c.amount_text, 13.0, ui.FACE_TABULAR_MONO, p.text, .Right, .Hug) }
+                    }
+                    if narrow {
+                        let bar = side - 8.0 - (c.amount_text.len().to_f32() * DIGIT_W)
+                        v.row("low", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                            if bar >= 16.0 { draw_bar(p, mut v, bar, c.ratio, ink) }
+                            draw_line(mut v, "a", c.amount_text, 12.0, ui.FACE_TABULAR_MONO, p.quiet, .Right, .Fill, 16.0)
+                        }
+                    } else {
+                        draw_bar(p, mut v, side, c.ratio, ink)
+                    }
                 }
             }
         }
     }
 }
 
+priv fn draw_bar(p: Palette, mut v: ui.View<Msg>, w: f32, ratio: f32, ink: ui.Color) {
+    v.row("track", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(p.hairline), radius: 2.0 }) }) { mut v =>
+        v.rect("fill", ui.Box { w: .Fixed { pt: std.num.max(ratio * w, 4.0) }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(ink), radius: 2.0 }) })
+    }
+}
 priv fn draw_panel_note(p: Palette, mut v: ui.View<Msg>, text: str) {
     v.row("empty", ui.Box { w: .Fill, pad: ui.Insets.xy(CARD_PAD_X, 8.0) }) { mut v => draw_txt(mut v, "t", text, 12.5, ui.FACE_REGULAR, p.quiet, .Left, .Fill) }
 }

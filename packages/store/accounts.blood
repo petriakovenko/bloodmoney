@@ -23,6 +23,8 @@ priv struct CategoryRow {
     pub name: str
     pub kind: str
     pub group_name: str
+    pub icon: str
+    pub color: str
     pub account_id: i64
     pub archived_at: Option<i64>
 }
@@ -266,7 +268,7 @@ pub fn list_categories(kind_filter: str, include_archived: bool) -> Vec<bm.core.
     let kf = if kind_filter.trim().is_empty() { "" } else { category_kind(kind_filter)? }
     let rows = db_query_as<CategoryRow>(
         """
-SELECT id, name, kind, group_name, account_id, archived_at
+SELECT id, name, kind, group_name, icon, color, account_id, archived_at
 FROM categories
 WHERE (? = '' OR kind = ?)
   AND (? = 1 OR archived_at IS NULL)
@@ -281,6 +283,8 @@ ORDER BY kind ASC, group_name ASC, name ASC
             name: r.name.clone(),
             kind: r.kind.clone(),
             group_name: r.group_name.clone(),
+            icon: r.icon.clone(),
+            color: r.color.clone(),
             account_id: r.account_id,
             archived: r.archived_at.is_some(),
         })
@@ -288,12 +292,24 @@ ORDER BY kind ASC, group_name ASC, name ASC
     out
 }
 
-pub fn add_category(name: str, kind_raw: str, group_name: str) -> bm.core.CategoryInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
-    let n = name.trim()
+/// `raw` as one of `allowed`, or `fallback` when it is blank. `what` names it in the refusal.
+priv fn one_of(what: str, raw: str, allowed: Vec<str>, fallback: str) -> str fails { bm.core.Error } {
+    let v = bm.core.str_to_lower(raw.trim())
+    if v.is_empty() { return fallback.clone() }
+    if !allowed.contains(v) {
+        fail bm.core.Error.InvalidInput { detail: "Unknown $what '${raw.trim()}'. Choose one of: ${std.text.join(allowed, ", ")}." }
+    }
+    v
+}
+
+/// A blank icon or color gets the plain one of its kind.
+pub fn add_category(name: str, kind_raw: str, group_name: str, icon_raw: str, color_raw: str) -> bm.core.CategoryInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {    let n = name.trim()
     if n.is_empty() { fail bm.core.Error.InvalidInput { detail: "Enter a name for the category." } }
     let k = category_kind(kind_raw)?
     let base = get_base_currency()?
     let grp = non_blank(group_name, "Other")
+    let icon = one_of("icon", icon_raw, bm.core.category_icons(), if k == "income" { "banknote" } else { "tag" })?
+    let color = one_of("color", color_raw, bm.core.category_colors(), if k == "income" { "green" } else { "gray" })?
     let ts = now_ms()
     let ids = write_tx { tx =>
         provide { sql.InTx(tx) } {
@@ -305,17 +321,36 @@ pub fn add_category(name: str, kind_raw: str, group_name: str) -> bm.core.Catego
                 [sql.text(category_account_name(n, k)), sql.text(k), sql.text(base.code), sql.int(ts)],
             )?
             let cat_id = db_scalar<i64>(
-                "INSERT INTO categories(name, kind, group_name, account_id) VALUES(?, ?, ?, ?) RETURNING id",
-                [sql.text(n), sql.text(k), sql.text(grp), sql.int(acct_id)],
+                "INSERT INTO categories(name, kind, group_name, icon, color, account_id) VALUES(?, ?, ?, ?, ?, ?) RETURNING id",
+                [sql.text(n), sql.text(k), sql.text(grp), sql.text(icon), sql.text(color), sql.int(acct_id)],
             )?
             bump_rev()?
             (cat_id, acct_id)
         }
     }?
-    bm.core.CategoryInfo { id: ids.0, name: n, kind: k, group_name: grp, account_id: ids.1, archived: false }
+    bm.core.CategoryInfo { id: ids.0, name: n, kind: k, group_name: grp, icon, color, account_id: ids.1, archived: false }
 }
 
-/// Find one category of `expected_kind` by `id:12`, exact name, bare ID, or unique part of a name.
+/// Change how a category looks. A blank icon or color stays as it is.
+pub fn style_category(selector: str, icon_raw: str, color_raw: str) -> bm.core.CategoryInfo needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
+    let c = resolve_category(selector, "")?
+    if icon_raw.trim().is_empty() && color_raw.trim().is_empty() {
+        fail bm.core.Error.InvalidInput { detail: "Choose an icon, a color or both." }
+    }
+    let icon = one_of("icon", icon_raw, bm.core.category_icons(), c.icon)?
+    let color = one_of("color", color_raw, bm.core.category_colors(), c.color)?
+    if icon == c.icon && color == c.color { return c }
+    write_tx { tx =>
+        provide { sql.InTx(tx) } {
+            let _ = db_exec("UPDATE categories SET icon = ?, color = ? WHERE id = ?", [sql.text(icon), sql.text(color), sql.int(c.id)])?
+            bump_rev()?
+        }
+    }?
+    resolve_category("id:${c.id}", "")?
+}
+
+/// Find one category of `expected_kind`, or of either kind when that is blank, by `id:12`, exact name,
+/// bare ID, or unique part of a name.
 pub fn resolve_category(selector: str, expected_kind: str) -> bm.core.CategoryInfo needs { sql.Db } fails { bm.core.Error } {
     let s = selector.trim()
     if s.is_empty() { fail bm.core.Error.InvalidInput { detail: "Choose a category." } }

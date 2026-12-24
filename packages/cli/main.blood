@@ -239,8 +239,14 @@ priv fn cmd_accounts(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio
 
 priv fn cmd_categories(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Stdio } fails { bm.core.Error } {
     if a.path == "categories add" {
-        let c = bm.store.add_category(a.pos[0], a.get_or("kind", "expense"), a.get("group"))?
+        let c = bm.store.add_category(a.pos[0], a.get_or("kind", "expense"), a.get("group"), a.get("icon"), a.get("color"))?
         let text = "Added ${c.kind} category ${c.name} (id:${c.id})\n"
+        report(a, c, text)
+        return 0u8
+    }
+    if a.path == "categories style" {
+        let c = bm.store.style_category(a.pos[0], a.get("icon"), a.get("color"))?
+        let text = "${c.name} now has the icon ${c.icon} in ${c.color}\n"
         report(a, c, text)
         return 0u8
     }
@@ -249,11 +255,11 @@ priv fn cmd_categories(a: Args) -> u8 needs { sql.Db, std.sys.Clock, std.sys.Std
     let rows: Vec<Vec<str>> = []
     for c in bm.store.list_categories(a.get("kind"), a.has("include-archived"))? {
         if bm.core.str_contains_ci(c.name, q) || bm.core.str_contains_ci(c.group_name, q) {
-            rows.push(["${c.id}", c.name.clone(), c.kind.clone(), c.group_name.clone()])
+            rows.push(["${c.id}", c.name.clone(), c.kind.clone(), c.group_name.clone(), c.icon.clone(), c.color.clone()])
             found.push(c.clone())
         }
     }
-    report(a, found, if rows.is_empty() { "No categories.\n" } else { bm.present.render_table(["ID", "CATEGORY", "KIND", "GROUP"], rows) })
+    report(a, found, if rows.is_empty() { "No categories.\n" } else { bm.present.render_table(["ID", "CATEGORY", "KIND", "GROUP", "ICON", "COLOR"], rows) })
     0u8
 }
 
@@ -427,11 +433,12 @@ priv fn run_command(a: Args, db_path: str) -> u8 needs { sql.Db, sql.sqlite.Sqli
     bm.store.ensure_durability()?
     if a.path == "init" { return cmd_init(a, db_path)? }
     if !bm.store.is_initialized()? { fail bm.core.Error.NotInitialized { path: db_path.clone() } }
+    bm.store.upgrade_ledger()?
     match a.path {
         "status" => cmd_status(a, db_path)?
         "currencies list" | "currencies add" | "currencies remove" => cmd_currencies(a)?
         "fx list" | "fx set" => cmd_fx(a)?
-        "categories list" | "categories add" => cmd_categories(a)?
+        "categories list" | "categories add" | "categories style" => cmd_categories(a)?
         "balance set" => cmd_balance_set(a)?
         "balance reconcile" => cmd_balance_reconcile(a)?
         "spend" | "income" => cmd_record(a)?

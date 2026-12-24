@@ -16,8 +16,8 @@ command's options. Both print the table that arguments are checked against
 
 Only `init` creates a ledger. It uses USD unless `--currency` says otherwise,
 and the base currency can't be changed afterwards. Running `init` again changes
-no entries; it brings an older ledger up to the current schema, as opening the
-app does.
+no entries. Any command that opens an older ledger first brings it up to the
+current schema, as opening the app does.
 
 ## Arguments
 
@@ -30,6 +30,9 @@ app does.
 - **Dates:** `YYYY-MM-DD`, today in your time zone when left out.
 - **Rates:** `fx set CODE RATE` means 1 CODE = RATE in the base currency. RATE is
   a decimal or a fraction, so `fx set RSD 1/109` keeps "1 USD = 109 RSD" exact.
+- **Icons and colors** of a category: `categories add` and `categories style` take
+  `--icon` and `--color`. Icons are SF Symbols names from a fixed list; a wrong
+  value is refused with the whole list.
 - Unknown, repeated and missing options are refused, and nothing is written.
 
 ## Confirmation

@@ -23,6 +23,14 @@ pub struct Palette {
     pub ok: ui.Color
     pub warn: ui.Color
     pub danger: ui.Color
+    // Only for categories. Red is left out: it means an action or a problem.
+    pub blue: ui.Color
+    pub teal: ui.Color
+    pub lime: ui.Color
+    pub yellow: ui.Color
+    pub orange: ui.Color
+    pub pink: ui.Color
+    pub violet: ui.Color
 }
 
 priv fn dark_palette() -> Palette {
@@ -47,6 +55,13 @@ priv fn dark_palette() -> Palette {
         ok: ui.Color.from_rgb(0x4cd964u32, 1.0),
         warn: ui.Color.from_rgb(0xe5b55cu32, 1.0),
         danger: ui.Color.from_rgb(0xf27873u32, 1.0),
+        blue: ui.Color.from_rgb(0x6ea8feu32, 1.0),
+        teal: ui.Color.from_rgb(0x58c4c0u32, 1.0),
+        lime: ui.Color.from_rgb(0xa9c76au32, 1.0),
+        yellow: ui.Color.from_rgb(0xd9c163u32, 1.0),
+        orange: ui.Color.from_rgb(0xe79a62u32, 1.0),
+        pink: ui.Color.from_rgb(0xe58fbeu32, 1.0),
+        violet: ui.Color.from_rgb(0xa995f5u32, 1.0),
     }
 }
 
@@ -277,8 +292,9 @@ priv fn draw_field(p: Palette, mut v: ui.View<Msg>, key: str, label: str, w: ui.
     }
 }
 
-/// A label with a dropdown under it. The menu itself is drawn separately, over everything else.
-priv fn draw_select(p: Palette, mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, value: str, open: bool, pick: Pick) {
+/// A label with a dropdown under it, with the tile of `category` before the value. The menu itself
+/// is drawn separately, over everything else.
+priv fn draw_select(p: Palette, mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, value: str, category: Option<bm.core.CategoryInfo>, open: bool, pick: Pick) {
     v.col(key, ui.Box { w, gap: LABEL_GAP }) { mut v =>
         draw_label(p, mut v, label)
         let st = v.style(ui.Style {
@@ -292,6 +308,7 @@ priv fn draw_select(p: Palette, mut v: ui.View<Msg>, key: str, label: str, w: ui
         })
         v.row("in", ui.Box { w: .Fill, h: .Fixed { pt: INPUT_H }, align: .Center, gap: 6.0, style: st }) { mut v =>
             v.on_click(Msg.TogglePick { pick })
+            if category is .Some(c) { draw_tile(p, mut v, "tile", c.icon, c.color, 21.0) }
             draw_line(mut v, "val", value, 13.0, ui.FACE_REGULAR, p.text, .Left, .Fill, 17.0)
             draw_icon(mut v, "chev", if open { "chevron.up" } else { "chevron.down" }, 10.0, p.quiet)
         }
@@ -308,6 +325,8 @@ pub struct MenuItem {
     pub label: str
     pub detail: str
     pub selected: bool
+    /// Set for categories: a tile before the label and a pencil after it.
+    pub category: Option<bm.core.CategoryInfo> = .None
 }
 
 /// The floating panel of a dropdown. Esc closes it before anything under it.
@@ -337,11 +356,19 @@ priv fn draw_menu(p: Palette, mut v: ui.View<Msg>, w: ui.Sizing, items: Vec<Menu
                         radius: 6.0,
                         pad: ui.Insets.xy(10.0, 0.0),
                     })
-                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, style: item_st }) { mut v =>
+                    v.row("i_$i", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0, style: item_st }) { mut v =>
                         v.on_click(pick(i))
+                        if items[i].category is .Some(c) { draw_tile(p, mut v, "tile", c.icon, c.color, 21.0) }
                         draw_line(mut v, "t", items[i].label, 12.5, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { p.text } else { p.quiet }, .Left, .Fill, 16.0)
                         if !items[i].detail.is_empty() { draw_txt(mut v, "d", items[i].detail, 11.5, ui.FACE_TABULAR_MONO, p.faint, .Right, .Hug) }
                         if on { draw_icon(mut v, "ck", "checkmark", 10.0, p.ok) }
+                        if items[i].category is .Some(c) {
+                            v.row("edit", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 }, align: .Center, justify: .Center, style: v.style(ui.Style { radius: 6.0, hover_bg: .Some(p.border) }) }) { mut v =>
+                                v.on_click(Msg.CategoryEdit { id: c.id })
+                                v.describe(0u8, "Change the icon of ${c.name}")
+                                draw_icon(mut v, "ic", "pencil", 10.0, p.faint)
+                            }
+                        }
                     }
                 }
             }
@@ -383,7 +410,7 @@ priv fn draw_sheet(p: Palette, mut v: ui.View<Msg>, title: str, width: f32, menu
             })
             v.col("sheet", ui.Box { w: .Fixed { pt: width }, gap: SHEET_GAP, style: st }) { mut v =>
                 v.row("hdr", ui.Box { h: .Fixed { pt: BTN_H }, align: .Center, justify: .SpaceBetween }) { mut v =>
-                    draw_txt(mut v, "t", title, 15.5, ui.FACE_SEMIBOLD, p.text, .Left, .Hug)
+                    draw_line(mut v, "t", title, 15.5, ui.FACE_SEMIBOLD, p.text, .Left, .Fill, 20.0)
                     icon_btn(p, mut v, "x", "xmark", "Close", Msg.CloseModal)
                 }
                 body(mut v)
@@ -438,4 +465,46 @@ priv fn currency_symbol_sf(code: str) -> str {
     else if code == "RSD" { "banknote" }
     else if code == "BTC" { "bitcoinsign.circle" }
     else { "globe" }
+}
+
+// ---- Category icons ----
+
+priv const TILE: f32 = 28.0
+/// An icon tile on its own background, in the color's tint.
+priv const TINT: f32 = 0.07
+
+priv fn category_ink(p: Palette, color: str) -> ui.Color {
+    if color == "blue" { p.blue }
+    else if color == "teal" { p.teal }
+    else if color == "green" { p.ok }
+    else if color == "lime" { p.lime }
+    else if color == "yellow" { p.yellow }
+    else if color == "orange" { p.orange }
+    else if color == "pink" { p.pink }
+    else if color == "violet" { p.violet }
+    else { p.quiet }
+}
+
+priv fn draw_tile(p: Palette, mut v: ui.View<Msg>, key: str, sym: str, color: str, size: f32) {
+    let ink = category_ink(p, color)
+    let st = v.style(ui.Style { bg: .Some(ink.with_alpha(TINT)), radius: size * 0.27 })
+    v.row(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, align: .Center, justify: .Center, style: st }) { mut v =>
+        draw_icon(mut v, "i", sym, size * 0.46, ink)
+    }
+}
+
+priv fn draw_category_tile(s: State, p: Palette, mut v: ui.View<Msg>, key: str, category_id: i64) {
+    match find_category(s, category_id) {
+        .Some(c) => draw_tile(p, mut v, key, c.icon, c.color, TILE)
+        .None => draw_tile(p, mut v, key, "tag", "gray", TILE)
+    }
+}
+
+/// The category of money spent or received; for everything else, what kind of entry it is.
+priv fn draw_tx_tile(s: State, p: Palette, mut v: ui.View<Msg>, key: str, tx: bm.present.TxRowVM) {
+    if tx.kind == "spend" || tx.kind == "income" {
+        draw_category_tile(s, p, mut v, key, tx.category_id)
+    } else {
+        draw_tile(p, mut v, key, tx_symbol(tx.kind), "gray", TILE)
+    }
 }

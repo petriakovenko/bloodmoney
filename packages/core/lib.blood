@@ -650,8 +650,28 @@ pub struct CategoryInfo {
     pub name: str
     pub kind: str
     pub group_name: str
+    /// One of `category_icons()`.
+    pub icon: str
+    /// One of `category_colors()`.
+    pub color: str
     pub account_id: i64
     pub archived: bool
+}
+
+/// Icons a category can have, by their SF Symbols names, in the order the app offers them.
+pub fn category_icons() -> Vec<str> {
+    [
+        "cart", "fork.knife", "cup.and.saucer", "wineglass", "house", "bolt", "drop", "wifi",
+        "car", "fuelpump", "tram", "airplane", "bicycle", "bag", "tshirt", "gift",
+        "cross.case", "pills", "heart", "dumbbell", "pawprint", "leaf", "figure.and.child.holdinghands", "graduationcap",
+        "film", "gamecontroller", "music.note", "book", "camera", "scissors", "wrench.and.screwdriver", "phone",
+        "repeat", "creditcard", "building.columns", "briefcase", "laptopcomputer", "banknote", "percent", "tag",
+    ]
+}
+
+/// Colors a category can have, in the order the app offers them.
+pub fn category_colors() -> Vec<str> {
+    ["blue", "teal", "green", "lime", "yellow", "orange", "pink", "violet", "gray"]
 }
 
 @derive(std.Json, Eq, Show)

@@ -134,6 +134,7 @@ pub fn draw(_win: Win, s: State, mut v: ui.View<Msg>) {
             .Account => draw_account_sheet(s, p, mut v)
             .Rename => draw_rename_sheet(s, p, mut v)
             .Currency => draw_currency_sheet(s, p, mut v)
+            .Category => draw_category_sheet(s, p, mut v)
         }
         if s.toast is .Some(t) { draw_toast(t, p, mut v) }
     }
