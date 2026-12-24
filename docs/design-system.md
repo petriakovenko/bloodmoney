@@ -21,13 +21,15 @@ buttons, fields, menus and sheets. Look there before drawing anything by hand.
 4. **SF Symbols for icons.** Use `draw_icon`. Give icon-only buttons a name for
    VoiceOver through `icon_btn`.
 5. **Long text wraps in the ledger.** There is no detail view, so payees and
-   notes are never cut. Fields and menus keep to one line.
+   notes are never cut. Fields, menus and the cards on Overview keep to one line.
 6. **Digits line up.** Amounts, rates and counts use the tabular face.
 7. **Say what happened.** A success message leaves after 4 seconds; an error
    stays until it is dismissed. A mistake in a sheet keeps the sheet open and is
    explained there.
 8. **Ask before undoing.** Voiding an entry and removing a currency take a second
    click in the same row.
+9. **One grid on Overview.** Three equal columns; a card takes one or two. Cards
+   side by side have the same height and their titles inside, on one line.
 
 Text is English in sentence case, without exclamation marks.
 

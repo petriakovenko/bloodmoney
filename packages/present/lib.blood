@@ -18,6 +18,10 @@ pub struct AccountRowVM {
     pub currency: str
     pub balance_text: str
     pub base_text: str
+    /// Value in the base currency, for lists where every amount should compare.
+    pub worth_text: str
+    /// What the account holds in its own currency; just the code when that is the base currency.
+    pub own_text: str
     pub show_base: bool
     pub reconciled_text: str
     pub needs_reconcile: bool
@@ -184,6 +188,17 @@ priv fn push_table_row(mut out: str, cells: Vec<str>, widths: Vec<u64>, right: V
     out.push("\n")
 }
 
+/// "0.85000000 ETH" as "0.85 ETH": drops zeros at the end but keeps two decimals.
+pub fn trim_zeros(money: str) -> str {
+    let dot = money.find(".") ?? money.len()
+    if dot == money.len() { return money.clone() }
+    let end = dot + 1u64
+    while end < money.len() && money.byte(end) >= 48u8 && money.byte(end) <= 57u8 { end += 1u64 }
+    let cut = end
+    while cut > dot + 3u64 && money.byte(cut - 1u64) == 48u8 { cut -= 1u64 }
+    "${money[0u64..cut]}${money[end..money.len()]}"
+}
+
 pub fn format_account_row(a: bm.core.AccountInfo, base_code: str, base_exp: u8, base_sym: str) -> AccountRowVM {
     let is_liab = a.account_type == "liability"
     let sub = if !a.institution.is_empty() && !a.last4.is_empty() {
@@ -199,11 +214,8 @@ pub fn format_account_row(a: bm.core.AccountInfo, base_code: str, base_exp: u8, 
     }
     let bal_txt = bm.core.format_money(a.balance_minor, a.currency, a.exponent, a.symbol)
     let show_base = a.currency != base_code
-    let base_txt = if show_base {
-        "≈ ${bm.core.format_money(a.base_balance_minor, base_code, base_exp, base_sym)}"
-    } else {
-        ""
-    }
+    let worth = if show_base { bm.core.format_money(a.base_balance_minor, base_code, base_exp, base_sym) } else { bal_txt.clone() }
+    let base_txt = if show_base { "≈ $worth" } else { "" }
     let rec_txt = if a.last_reconciled_at.is_empty() {
         "Not reconciled"
     } else {
@@ -215,8 +227,10 @@ pub fn format_account_row(a: bm.core.AccountInfo, base_code: str, base_exp: u8, 
         account_type: a.account_type.clone(),
         subtitle: sub,
         currency: a.currency.clone(),
-        balance_text: bal_txt,
+        balance_text: bal_txt.clone(),
         base_text: base_txt,
+        worth_text: worth,
+        own_text: if show_base { trim_zeros(bal_txt) } else { a.currency.clone() },
         show_base,
         reconciled_text: rec_txt,
         needs_reconcile: a.last_reconciled_at.is_empty(),

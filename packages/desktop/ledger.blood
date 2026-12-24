@@ -75,3 +75,15 @@ priv fn draw_ledger(s: State, p: Palette, mut v: ui.View<Msg>) {
         }
     }
 }
+
+/// Symbol, who, when and how much.
+priv fn draw_tx_cells(p: Palette, mut v: ui.View<Msg>, tx: bm.present.TxRowVM) {
+    draw_icon(mut v, "ic", tx_symbol(tx.kind), 13.0, p.icon_dim)
+    let sub = "${tx.category} · ${tx.account}"
+    if !tx.subtitle.is_empty() { sub.push(" · ${tx.subtitle}") }
+    draw_title_sub(p, mut v, tx.payee, sub, ui.FACE_REGULAR)
+    draw_txt(mut v, "d", tx.date, 11.5, ui.FACE_TABULAR_MONO, p.faint, .Right, .Hug)
+    v.row("mw", ui.Box { w: .Fixed { pt: 128.0 }, justify: .End }) { mut v =>
+        draw_amount(p, mut v, tx.amount_text, tone_color(p, tx.tone), tx.received_text)
+    }
+}

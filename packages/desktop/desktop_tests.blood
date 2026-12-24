@@ -296,6 +296,48 @@ test "sheet menus open right under their field" {
     }
 }
 
+test "Overview cards share one grid and lead to their screens" {
+    provide { TestHost } {
+        let s = seeded()?
+        for i in 1i64..5i64 {
+            let _ = bm.store.add_account("Pocket $i", "asset", "USD", "", "", 1000i64 * i, "2026-12-01", "test")?
+        }
+        send(mut s, Msg.RefreshNow)
+        assert s.data.overview.accounts.len() == 7u64
+        let grid = ui.key("root").child("shell").child("scroll").child("page").child("grid")
+        let sizes: Vec<(f32, f32)> = [(1120.0, 740.0), (900.0, 600.0)]
+        for size in sizes {
+            let w = open_scene(s, size.0, size.1)
+            let .Some(c1) = w.rect_of(grid.child("summary").child("c1")) else { assert false; return }
+            let .Some(c3) = w.rect_of(grid.child("summary").child("c3")) else { assert false; return }
+            let .Some(chart) = w.rect_of(grid.child("top").child("chart")) else { assert false; return }
+            let .Some(accounts) = w.rect_of(grid.child("top").child("accounts")) else { assert false; return }
+            let .Some(recent) = w.rect_of(grid.child("low").child("recent")) else { assert false; return }
+            let .Some(cats) = w.rect_of(grid.child("low").child("cats")) else { assert false; return }
+            assert c1.h == c3.h
+            assert chart.y == accounts.y && chart.h == accounts.h
+            assert recent.y == cats.y && recent.h == cats.h
+            for r in [chart, recent] { assert std.f32.abs(r.x - c1.x) < 0.1 }
+            for r in [accounts, cats] { assert std.f32.abs(r.x - c3.x) < 0.1 && std.f32.abs(r.w - c3.w) < 0.1 }
+            w.close()
+        }
+
+        let w = open_scene(s, 1120.0, 740.0)
+        defer w.close()
+        let accounts = grid.child("top").child("accounts")
+        // The five largest are listed, the rest are one click away.
+        let euro = account_named(s, "Revolut EUR").id
+        assert w.rect_of(accounts.child("a_${account_named(s, "Pocket 1").id}")).is_none()
+        let .Some(row) = w.rect_of(accounts.child("a_$euro")) else { assert false; return }
+        click(mut w, mut s, row.x + 20.0, row.y + 10.0)
+        assert s.screen == .Ledger && s.filter_account_id == euro
+        press(mut w, mut s, .Char { ch: '1' }, CMD)
+        let .Some(all) = w.rect_of(accounts.child("head").child("all")) else { assert false; return }
+        click(mut w, mut s, all.x + (all.w * 0.5), all.y + (all.h * 0.5))
+        assert s.screen == .Balances
+    }
+}
+
 test "every screen and sheet draws, also on an empty ledger" {
     provide { TestHost } {
         bm.store.init_ledger("Empty", "USD")?

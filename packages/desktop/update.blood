@@ -546,10 +546,6 @@ priv fn handle_update(
         Msg.VoidConfirm { tx_id } => void_entry(mut s, mut cmds, tx_id)
 
         Msg.QuickOpen => open_quick(mut s, mut cmds, .Spend)
-        Msg.QuickOpenBalance { account_id } => {
-            s.quick_account_id = account_id
-            open_quick(mut s, mut cmds, .Balance)
-        }
         Msg.QuickSetKind { ix } => {
             s.quick_kind = if ix == 1u64 { .Income } else if ix == 2u64 { .Transfer } else if ix == 3u64 { .Balance } else { .Spend }
             s.pick = .None

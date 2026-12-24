@@ -133,7 +133,6 @@ pub enum Msg {
     VoidConfirm { tx_id: i64 }
 
     QuickOpen
-    QuickOpenBalance { account_id: i64 }
     QuickSetKind { ix: u64 }
     QuickAddCategory
     QuickSubmit

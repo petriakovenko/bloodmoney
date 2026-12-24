@@ -3,7 +3,7 @@
 BloodMoney is local-first personal accounting for Mac: a native app, a command
 line and an agent skill over one ledger file on your disk.
 
-<img src="docs/images/overview.png" width="800" alt="BloodMoney overview: net worth, assets, this month, average monthly spend, a 30-day net worth chart and the accounts">
+<img src="docs/images/overview.png" width="800" alt="BloodMoney overview: net worth, this month and average monthly spend, a 30-day net worth chart beside the largest accounts, then recent activity and spending by category">
 
 ## How it works
 
@@ -17,8 +17,8 @@ Nothing leaves your machine: there is no account, no cloud and no telemetry.
 
 ## What it does
 
-- Overview shows net worth, this month, average monthly spend, and 30-day charts
-  you can hover
+- Overview puts net worth, this month, a 30-day chart you can hover, your largest
+  accounts, recent activity and spending by category on one page
 - pay in any currency from any account: 2,180 RSD on a USD card is converted at
   your rate, and the original amount stays in the note
 - transfers between currencies can record what actually arrived

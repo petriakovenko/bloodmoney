@@ -74,3 +74,12 @@ test "axis labels stay short and tell nearby values apart" {
     let vm = build_chart_vm([quiet_day("2026-12-23", 1625000i64), quiet_day("2026-12-24", 1629000i64)], "USD", 2u8, "$")
     assert vm.nw_max_text != vm.nw_mid_text && vm.nw_mid_text != vm.nw_min_text
 }
+
+test "trailing zeros go but cents stay" {
+    assert trim_zeros("0.85000000 ETH") == "0.85 ETH"
+    assert trim_zeros("₿0.04120000") == "₿0.0412"
+    assert trim_zeros("1.00000000 SOL") == "1.00 SOL"
+    assert trim_zeros("41,200.00 RSD") == "41,200.00 RSD"
+    assert trim_zeros("-€0.50") == "-€0.50"
+    assert trim_zeros("¥1200") == "¥1200"
+}

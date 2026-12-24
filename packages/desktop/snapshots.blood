@@ -93,7 +93,9 @@ priv fn snap_all(mut r: ui.app.Runner<Win, Msg>, mut st: State, cam: Camera) nee
     snap(mut r, mut st, cam, "13-quick-transfer")
     act(mut r, mut st, cam, Msg.TogglePick { pick: .QuickToAccount })
     snap(mut r, mut st, cam, "14-quick-transfer-menu")
-    act(mut r, mut st, cam, Msg.QuickOpenBalance { account_id: checking })
+    act(mut r, mut st, cam, Msg.ClosePick)
+    act(mut r, mut st, cam, Msg.QuickSetKind { ix: 3u64 })
+    act(mut r, mut st, cam, Msg.PickId { pick: .QuickAccount, id: checking })
     snap(mut r, mut st, cam, "15-quick-balance")
 
     act(mut r, mut st, cam, Msg.AccountOpen)

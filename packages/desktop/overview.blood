@@ -1,11 +1,23 @@
-/// Overview: summary, 30-day chart, accounts, recent entries, spending by category.
+/// Overview: summary, 30-day chart, largest accounts, recent entries and spending on one grid.
 namespace bm.desktop
 
-priv const PLOT_H: f32 = 156.0
+priv const PLOT_H: f32 = 160.0
 priv const PLOT_PAD_Y: f32 = 12.0
 priv const PLOT_PAD_X: f32 = 8.0
 priv const AXIS_W: f32 = 62.0
-priv const CARD_PAD_X: f32 = 18.0
+priv const CARD_PAD_X: f32 = 16.0
+priv const MODE_W: f32 = 172.0
+
+priv const GRID_GAP: f32 = 16.0
+priv const HEAD_H: f32 = 44.0
+/// Height of the chart and of the accounts beside it.
+priv const TOP_H: f32 = 268.0
+priv const ACCOUNT_ROWS: u64 = 5
+priv const ACCOUNT_ROW_H: f32 = 43.0
+priv const LIST_ROWS: u64 = 6
+priv const LIST_ROW_H: f32 = 52.0
+/// Upper estimate of a tabular digit's width at 13 points.
+priv const DIGIT_W: f32 = 8.0
 
 /// Horizontal distance between two days on the chart.
 priv fn plot_step(plot_w: f32, n: u64) -> f32 {
@@ -108,27 +120,34 @@ priv fn draw_chart_tip(p: Palette, mut v: ui.View<Msg>, pt: bm.present.ChartPoin
     }
 }
 
-priv fn draw_overview_chart(s: State, p: Palette, mut v: ui.View<Msg>) {
+priv fn draw_overview_chart(s: State, p: Palette, mut v: ui.View<Msg>, w: f32) {
     let n = s.data.chart.points.len()
-    if !s.data.chart.has_data || n < 2u64 { return }
+    if !s.data.chart.has_data || n < 2u64 {
+        draw_panel(p, mut v, "chart", w, TOP_H, "Last 30 days", { mut _v => () }) { mut v => draw_panel_note(p, mut v, "Your net worth and cashflow show up here.") }
+        return
+    }
     let is_nw = s.chart_mode == .NetWorth
     let hover: Option<u64> = match s.chart_hover_ix {
         .Some(ix) if ix < n => .Some(ix)
         _ => .None
     }
-    let plot_w = page_width(mut v) - (CARD_PAD_X * 2.0) - AXIS_W - 10.0
+    let plot_w = w - (CARD_PAD_X * 2.0) - AXIS_W - 10.0
+    // The dates under the chart say the same, so the title goes first when space runs out.
+    let beside = if is_nw { s.data.chart.delta_text.len().to_f32() * DIGIT_W } else { 132.0 }
+    let titled = 90.0 + beside + 10.0 + MODE_W <= w - (CARD_PAD_X * 2.0)
 
-    v.col("chart", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets.xy(CARD_PAD_X, 15.0), style: card_style(p, mut v) }) { mut v =>
+    let pad = ui.Insets { left: CARD_PAD_X, top: 9.0, right: CARD_PAD_X, bottom: 14.0 }
+    v.col("chart", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: TOP_H }, justify: .SpaceBetween, pad, style: card_style(p, mut v) }) { mut v =>
         v.row("hdr", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
             v.row("hl", ui.Box { w: .Hug, gap: 10.0, align: .Center }) { mut v =>
-                draw_txt(mut v, "t", if is_nw { "Net worth · 30 days" } else { "Daily cashflow · 30 days" }, 13.0, ui.FACE_MEDIUM, p.text, .Left, .Hug)
+                if titled { draw_txt(mut v, "t", "Last 30 days", 13.0, ui.FACE_MEDIUM, p.text, .Left, .Hug) }
                 if is_nw {
                     draw_txt(mut v, "d", s.data.chart.delta_text, 12.0, ui.FACE_TABULAR_MONO, if s.data.chart.delta_positive { p.ok } else { p.danger }, .Left, .Hug)
                 } else {
                     draw_chart_legend(p, mut v)
                 }
             }
-            ui.kit.segments(mut v, "mode", ["Net worth", "Cashflow"], if is_nw { 0u64 } else { 1u64 }, 172.0, .Dark, |ix| Msg.SetChartMode { ix })
+            ui.kit.segments(mut v, "mode", ["Net worth", "Cashflow"], if is_nw { 0u64 } else { 1u64 }, MODE_W, .Dark, |ix| Msg.SetChartMode { ix })
         }
 
         v.row("body", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
@@ -180,121 +199,155 @@ priv fn draw_overview_chart(s: State, p: Palette, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn draw_summary_cell(p: Palette, mut v: ui.View<Msg>, key: str, label: str, value: str, col: ui.Color, sub: str, sub_col: ui.Color) {
-    v.col(key, ui.Box { w: .Fill, gap: 4.0, pad: ui.Insets.xy(16.0, 14.0) }) { mut v =>
+// ---- Cards ----
+
+/// A card of a fixed size with its title inside, so neighbours start and end on the same lines.
+@inline
+priv fn draw_panel(p: Palette, mut v: ui.View<Msg>, key: str, w: f32, h: f32, title: str, right: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: card_style(p, mut v) }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD_H }, align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: CARD_PAD_X, top: 4.0, right: 6.0, bottom: 0.0 } }) { mut v =>
+            draw_txt(mut v, "t", title, 13.0, ui.FACE_MEDIUM, p.text, .Left, .Hug)
+            right(mut v)
+        }
+        body(mut v)
+    }
+}
+
+priv fn panel_row(p: Palette, mut v: ui.View<Msg>, h: f32, hover: bool) -> ui.Box {
+    ui.Box {
+        w: .Fill,
+        h: .Fixed { pt: h },
+        align: .Center,
+        gap: 10.0,
+        style: v.style(ui.Style { pad: ui.Insets.xy(CARD_PAD_X, 0.0), hover_bg: if hover { .Some(p.row_hover) } else { .None } }),
+    }
+}
+
+/// A name with a detail under it, each on one line.
+priv fn draw_name(p: Palette, mut v: ui.View<Msg>, name: str, sub: str) {
+    v.col("l", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+        draw_line(mut v, "t", name, 13.0, ui.FACE_REGULAR, p.text, .Left, .Fill, 17.0)
+        draw_line(mut v, "s", sub, 11.0, ui.FACE_REGULAR, p.quiet, .Left, .Fill, 14.0)
+    }
+}
+
+priv fn draw_summary_cell(p: Palette, mut v: ui.View<Msg>, key: str, w: f32, label: str, value: str, col: ui.Color, sub: str) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fill, gap: 4.0, pad: ui.Insets.xy(CARD_PAD_X, 14.0), style: card_style(p, mut v) }) { mut v =>
         draw_txt(mut v, "l", label, 11.5, ui.FACE_REGULAR, p.quiet, .Left, .Fill)
         // Long amounts step down a size instead of wrapping.
         let pt: f32 = if value.len() > 14u64 { 14.0 } else if value.len() > 11u64 { 16.0 } else { 18.0 }
         draw_line(mut v, "v", value, pt, ui.FACE_TABULAR_MONO, col, .Left, .Fill, 24.0)
-        draw_txt(mut v, "s", sub, 11.0, ui.FACE_REGULAR, sub_col, .Left, .Fill)
+        draw_txt(mut v, "s", sub, 11.0, ui.FACE_REGULAR, p.faint, .Left, .Fill)
     }
 }
 
-/// Net worth, assets, this month and the average: four across, or two by two in a narrow window.
-priv fn draw_summary(s: State, p: Palette, mut v: ui.View<Msg>) {
-    let narrow = page_width(mut v) < 760.0
+priv fn draw_summary(s: State, p: Palette, mut v: ui.View<Msg>, w: f32) {
     let o = s.data.overview
-    v.col("summary", card_box(p, mut v)) { mut v =>
-        v.row("r1", ui.Box { w: .Fill }) { mut v =>
-            draw_summary_cell(p, mut v, "c1", "Net worth (${o.base_currency})", o.net_worth_text, p.text, "As of ${o.as_of}", p.faint)
-            draw_vline(p, mut v, "d1")
-            draw_summary_cell(p, mut v, "c2", "Assets", o.assets_text, p.text, "Liabilities ${o.liabilities_text}", if o.has_liabilities { p.danger } else { p.faint })
-            if !narrow {
-                draw_vline(p, mut v, "d2")
-                draw_summary_month(o, p, mut v)
-            }
-        }
-        if narrow {
-            draw_hairline(p, mut v, "h")
-            v.row("r2", ui.Box { w: .Fill }) { mut v => draw_summary_month(o, p, mut v) }
-        }
+    v.row("summary", ui.Box { w: .Fill, gap: GRID_GAP }) { mut v =>
+        draw_summary_cell(p, mut v, "c1", w, "Net worth", o.net_worth_text, p.text, if o.has_liabilities { "After ${o.liabilities_text} owed" } else { "Nothing owed" })
+        draw_summary_cell(p, mut v, "c2", w, "This month", o.month_net_text, tone_color(p, o.month_net_tone), "${o.month_income_text} in · ${o.month_expense_text} out")
+        draw_summary_cell(p, mut v, "c3", w, "Avg monthly spend", o.avg_monthly_spend_text, p.text, o.avg_monthly_sub_text)
     }
 }
 
-priv fn draw_summary_month(o: bm.present.OverviewVM, p: Palette, mut v: ui.View<Msg>) {
-    draw_summary_cell(p, mut v, "c3", "This month", o.month_net_text, tone_color(p, o.month_net_tone), "${o.month_income_text} in · ${o.month_expense_text} out", p.faint)
-    draw_vline(p, mut v, "d3")
-    draw_summary_cell(p, mut v, "c4", "Avg monthly spend", o.avg_monthly_spend_text, p.text, o.avg_monthly_sub_text, p.faint)
-}
-
-priv fn draw_accounts(s: State, p: Palette, mut v: ui.View<Msg>) {
-    draw_section(p, mut v, "sh_accounts", "Accounts") { mut v =>
-        sym_btn(p, mut v, "add", .Ghost, "plus", "Add account", false, Msg.AccountOpen)
-    }
-    v.col("accounts", card_box(p, mut v)) { mut v =>
-        if s.data.overview.accounts.is_empty() {
-            draw_empty(p, mut v, "building.columns", "No accounts yet. Add a bank account, a card or cash to start.")
+/// The largest accounts by value. What an account holds in its own currency is under its name.
+priv fn draw_accounts(s: State, p: Palette, mut v: ui.View<Msg>, w: f32) {
+    let all = s.data.overview.accounts
+    draw_panel(p, mut v, "accounts", w, TOP_H, "Accounts", { mut v =>
+        if all.is_empty() {
+            sym_btn(p, mut v, "add", .Ghost, "plus", "Add", false, Msg.AccountOpen)
+        } else {
+            let label = if all.len() > ACCOUNT_ROWS { "All ${all.len()}" } else { "View all" }
+            sym_btn(p, mut v, "all", .Ghost, "chevron.right", label, true, Msg.Go { screen: .Balances })
         }
-        for i in 0u64..s.data.overview.accounts.len() {
-            if i > 0u64 { draw_hairline(p, mut v, "div_$i") }
-            let a = s.data.overview.accounts[i]
-            v.row("a_${a.id}", row_box(p, mut v, true)) { mut v =>
+    }) { mut v =>
+        if all.is_empty() { draw_panel_note(p, mut v, "Add a bank account, a card or cash to start.") }
+        for i in 0u64..std.num.min(all.len(), ACCOUNT_ROWS) {
+            let a = all[i]
+            let ink = if a.is_liability { p.danger } else { p.text }
+            v.row("a_${a.id}", panel_row(p, mut v, ACCOUNT_ROW_H, true)) { mut v =>
                 v.on_click(Msg.FilterAccount { account_id: a.id })
-                draw_icon(mut v, "ic", account_symbol(a.is_liability, a.currency), 14.0, p.icon_dim)
-                draw_title_sub(p, mut v, a.name, "${a.currency} · ${a.subtitle} · ${a.reconciled_text}", ui.FACE_REGULAR)
-                draw_amount(p, mut v, a.balance_text, if a.is_liability { p.danger } else { p.text }, a.base_text)
-                btn(p, mut v, "upd", .Ghost, "Update", Msg.QuickOpenBalance { account_id: a.id })
-            }
-        }
-    }
-}
-
-priv fn draw_recent(s: State, p: Palette, mut v: ui.View<Msg>) {
-    draw_section(p, mut v, "sh_recent", "Recent activity") { mut v =>
-        sym_btn(p, mut v, "all", .Ghost, "chevron.right", "View ledger", true, Msg.Go { screen: .Ledger })
-    }
-    v.col("recent", card_box(p, mut v)) { mut v =>
-        let rows = s.data.overview.recent_txs
-        if rows.is_empty() {
-            draw_empty(p, mut v, "list.bullet.rectangle", "No entries yet. Press ⌘N to record a spend or income.")
-        }
-        for i in 0u64..std.num.min(rows.len(), 8u64) {
-            if i > 0u64 { draw_hairline(p, mut v, "div_$i") }
-            v.row("t_${rows[i].id}", row_box(p, mut v, false)) { mut v => draw_tx_cells(p, mut v, rows[i]) }
-        }
-    }
-}
-
-/// Symbol, who, when and how much: shared by the overview and the ledger.
-priv fn draw_tx_cells(p: Palette, mut v: ui.View<Msg>, tx: bm.present.TxRowVM) {
-    draw_icon(mut v, "ic", tx_symbol(tx.kind), 13.0, p.icon_dim)
-    let sub = "${tx.category} · ${tx.account}"
-    if !tx.subtitle.is_empty() { sub.push(" · ${tx.subtitle}") }
-    draw_title_sub(p, mut v, tx.payee, sub, ui.FACE_REGULAR)
-    draw_txt(mut v, "d", tx.date, 11.5, ui.FACE_TABULAR_MONO, p.faint, .Right, .Hug)
-    v.row("mw", ui.Box { w: .Fixed { pt: 128.0 }, justify: .End }) { mut v =>
-        draw_amount(p, mut v, tx.amount_text, tone_color(p, tx.tone), tx.received_text)
-    }
-}
-
-priv fn draw_categories(s: State, p: Palette, mut v: ui.View<Msg>) {
-    let cats = s.data.overview.top_categories
-    if cats.is_empty() { return }
-    draw_section_note(p, mut v, "sh_cats", "Spending this month", s.data.overview.month_expense_text)
-    v.col("cats", card_box(p, mut v)) { mut v =>
-        let track: f32 = if page_width(mut v) < 760.0 { 140.0 } else { 220.0 }
-        for i in 0u64..cats.len() {
-            if i > 0u64 { draw_hairline(p, mut v, "div_$i") }
-            let c = cats[i]
-            v.row_ix(i, row_box(p, mut v, false)) { mut v =>
-                draw_txt(mut v, "n", c.name, 13.0, ui.FACE_MEDIUM, p.text, .Left, .Fill)
-                v.row("track", ui.Box { w: .Fixed { pt: track }, h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(p.hairline), radius: 2.5 }) }) { mut v =>
-                    v.rect("fill", ui.Box { w: .Fixed { pt: std.num.max(c.ratio * track, 4.0) }, h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(p.accent), radius: 2.5 }) })
+                if a.worth_text.len().to_f32() * DIGIT_W > (w - (CARD_PAD_X * 2.0)) * 0.6 {
+                    // An amount this long would leave no room for the name beside it.
+                    v.col("l", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+                        draw_line(mut v, "t", a.name, 13.0, ui.FACE_REGULAR, p.text, .Left, .Fill, 17.0)
+                        draw_line(mut v, "a", a.worth_text, 12.0, ui.FACE_TABULAR_MONO, ink, .Right, .Fill, 16.0)
+                    }
+                } else {
+                    draw_name(p, mut v, a.name, a.own_text)
+                    draw_txt(mut v, "a", a.worth_text, 13.0, ui.FACE_TABULAR_MONO, ink, .Right, .Hug)
                 }
-                draw_txt(mut v, "pct", c.pct_text, 11.5, ui.FACE_TABULAR_MONO, p.faint, .Right, .Fixed { pt: 48.0 })
-                draw_txt(mut v, "amt", c.amount_text, 13.0, ui.FACE_TABULAR_MONO, p.text, .Right, .Fixed { pt: 104.0 })
             }
         }
     }
 }
 
+priv fn draw_recent(s: State, p: Palette, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let rows = s.data.overview.recent_txs
+    draw_panel(p, mut v, "recent", w, h, "Recent activity", { mut v =>
+        sym_btn(p, mut v, "all", .Ghost, "chevron.right", "View ledger", true, Msg.Go { screen: .Ledger })
+    }) { mut v =>
+        if rows.is_empty() { draw_panel_note(p, mut v, "No entries yet. Press ⌘N to record a spend or income.") }
+        for i in 0u64..std.num.min(rows.len(), LIST_ROWS) {
+            let tx = rows[i]
+            v.row("t_${tx.id}", panel_row(p, mut v, LIST_ROW_H, false)) { mut v =>
+                draw_icon(mut v, "ic", tx_symbol(tx.kind), 13.0, p.icon_dim)
+                draw_name(p, mut v, tx.payee, "${bm.present.short_date_label(tx.date)} · ${tx.category} · ${tx.account}")
+                draw_txt(mut v, "a", bm.present.trim_zeros(tx.amount_text), 13.0, ui.FACE_TABULAR_MONO, tone_color(p, tx.tone), .Right, .Hug)
+            }
+        }
+    }
+}
+
+priv fn draw_categories(s: State, p: Palette, mut v: ui.View<Msg>, w: f32, h: f32) {
+    let cats = s.data.overview.top_categories
+    let track = w - (CARD_PAD_X * 2.0)
+    let total = s.data.overview.month_expense_text
+    draw_panel(p, mut v, "cats", w, h, "Spending this month", { mut v =>
+        // The month's card above has the same total, so a narrow window can do without it here.
+        if 130.0 + (total.len().to_f32() * DIGIT_W) <= track {
+            v.row("sum", ui.Box { w: .Hug, pad: ui.Insets.xy(10.0, 0.0) }) { mut v => draw_txt(mut v, "t", total, 12.0, ui.FACE_TABULAR_MONO, p.quiet, .Right, .Hug) }
+        }
+    }) { mut v =>
+        if cats.is_empty() { draw_panel_note(p, mut v, "Nothing spent yet.") }
+        for i in 0u64..std.num.min(cats.len(), LIST_ROWS) {
+            let c = cats[i]
+            v.col("c_$i", ui.Box { w: .Fill, h: .Fixed { pt: LIST_ROW_H }, gap: 8.0, justify: .Center, pad: ui.Insets.xy(CARD_PAD_X, 0.0) }) { mut v =>
+                v.row("r", ui.Box { w: .Fill, align: .Center, gap: 10.0 }) { mut v =>
+                    draw_line(mut v, "n", c.name, 13.0, ui.FACE_REGULAR, p.text, .Left, .Fill, 17.0)
+                    draw_txt(mut v, "a", c.amount_text, 13.0, ui.FACE_TABULAR_MONO, p.text, .Right, .Hug)
+                }
+                v.row("track", ui.Box { w: .Fixed { pt: track }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(p.hairline), radius: 2.0 }) }) { mut v =>
+                    v.rect("fill", ui.Box { w: .Fixed { pt: std.num.max(c.ratio * track, 4.0) }, h: .Fixed { pt: 4.0 }, style: v.style(ui.Style { bg: .Some(p.quiet), radius: 2.0 }) })
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_panel_note(p: Palette, mut v: ui.View<Msg>, text: str) {
+    v.row("empty", ui.Box { w: .Fill, pad: ui.Insets.xy(CARD_PAD_X, 8.0) }) { mut v => draw_txt(mut v, "t", text, 12.5, ui.FACE_REGULAR, p.quiet, .Left, .Fill) }
+}
+
+/// Three columns: the summary takes one card in each, the chart and the entries span two.
 priv fn draw_overview(s: State, p: Palette, mut v: ui.View<Msg>) {
     draw_page_header(p, mut v, "Overview") { mut v =>
         sym_btn(p, mut v, "entry", .Primary, "plus", "New entry", false, Msg.QuickOpen)
     }
-    draw_summary(s, p, mut v)
-    draw_overview_chart(s, p, mut v)
-    draw_accounts(s, p, mut v)
-    draw_recent(s, p, mut v)
-    draw_categories(s, p, mut v)
+    let one = (page_width(mut v) - (GRID_GAP * 2.0)) / 3.0
+    let two = (one * 2.0) + GRID_GAP
+    let o = s.data.overview
+    let rows = std.num.clamp(std.num.max(o.recent_txs.len(), o.top_categories.len()), 2u64, LIST_ROWS)
+    let list_h = HEAD_H + (LIST_ROW_H * rows.to_f32()) + 6.0
+    v.col("grid", ui.Box { w: .Fill, gap: GRID_GAP }) { mut v =>
+        draw_summary(s, p, mut v, one)
+        v.row("top", ui.Box { w: .Fill, gap: GRID_GAP }) { mut v =>
+            draw_overview_chart(s, p, mut v, two)
+            draw_accounts(s, p, mut v, one)
+        }
+        v.row("low", ui.Box { w: .Fill, gap: GRID_GAP }) { mut v =>
+            draw_recent(s, p, mut v, two, list_h)
+            draw_categories(s, p, mut v, one, list_h)
+        }
+    }
 }
