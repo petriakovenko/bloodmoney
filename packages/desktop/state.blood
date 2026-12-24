@@ -465,12 +465,21 @@ pub fn load_state(db_path: str) -> State needs { sql.Db, std.sys.Clock, std.sys.
     s
 }
 
+/// Keep the accounts the forms show, also when nobody chose them: the list is ordered by value,
+/// so after a change another account may be first.
+priv fn hold_accounts(mut s: State) {
+    if quick_account(s) is .Some(a) { s.quick_account_id = a.id }
+    if quick_to_account(s) is .Some(a) { s.quick_to_id = a.id }
+    if account_or_first(s, s.balance_account_id) is .Some(a) { s.balance_account_id = a.id }
+}
+
 /// Re-read the ledger. On failure the last good data stays on screen and the sync dot turns red.
 priv fn reload(mut s: State, mut cmds: ui.Cmds<Msg>) needs { sql.Db, std.sys.Clock } {
     let problem: Option<str> = try {
         let fresh = load_data()?
         // The balance form follows the calendar until its date is edited.
         if s.balance_date.value == s.data.today { s.balance_date.set(fresh.today.clone()) }
+        hold_accounts(mut s)
         s.data = fresh
         load_rows(mut s)?
         .None

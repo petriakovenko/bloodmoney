@@ -359,3 +359,28 @@ test "an account is renamed from the Balances screen" {
         assert s.data.overview.net_worth_text == "$6,122.50"
     }
 }
+
+test "a form keeps its account when another becomes the largest" {
+    provide { TestHost } {
+        let s = seeded()?
+        let names: Vec<str> = []
+        for a in s.data.overview.accounts { names.push(a.name.clone()) }
+        assert std.text.join(names, ", ") == "Checking, Revolut EUR, Cash RSD"
+
+        // Nobody chose an account, so the forms show the largest one.
+        send(mut s, Msg.QuickOpen)
+        s.quick_amount.set("12")
+        s.balance_target.set("4900")
+        let _ = bm.store.add_account("Savings", "asset", "USD", "", "", 9000000i64, "2026-12-24", "agent")?
+        send(mut s, Msg.SyncTick)
+        assert s.data.accounts[0u64].name == "Savings"
+        assert quick_account(s) is .Some(a) && a.name == "Checking"
+        assert quick_to_account(s) is .Some(to) && to.name == "Revolut EUR"
+
+        send(mut s, Msg.QuickSubmit)
+        assert account_named(s, "Checking").balance_minor == 493050i64
+        send(mut s, Msg.BalanceSet)
+        assert account_named(s, "Checking").balance_minor == 490000i64
+        assert account_named(s, "Savings").balance_minor == 9000000i64
+    }
+}

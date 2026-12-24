@@ -64,6 +64,8 @@ With `--json` every result is one line on stdout:
   on a spend.
 - Balances are positive for what you have on assets and for what you owe on
   liabilities.
+- Accounts are ordered by their value in the base currency, largest first, with
+  liabilities after all assets.
 - When `balance set` needs `--yes`, `error.details` holds the current balance,
   the target and the difference.
 

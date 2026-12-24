@@ -29,7 +29,8 @@ priv struct CategoryRow {
 
 /// Asset and liability accounts with their balance on `as_of` (today when `None`). Later-dated
 /// entries don't count. Balances are natural: a liability is positive when money is owed.
-/// Base amounts use the rate in force on that date.
+/// Base amounts use the rate in force on that date. The largest base amount comes first, with
+/// liabilities after all assets.
 pub fn list_accounts(include_archived: bool, as_of_opt: Option<str>) -> Vec<bm.core.AccountInfo> needs { sql.Db, std.sys.Clock } fails { bm.core.Error } {
     let as_of = match as_of_opt {
         .Some(d) => bm.core.validate_date(d)?
@@ -44,7 +45,6 @@ FROM accounts a
 JOIN currencies c ON c.code = a.currency
 WHERE a.account_type IN ('asset', 'liability')
   AND (? = 1 OR a.archived_at IS NULL)
-ORDER BY CASE WHEN a.account_type = 'asset' THEN 0 ELSE 1 END, a.name ASC
 """,
         [sql.text(as_of), sql.text(as_of), sql.int(if include_archived { 1i64 } else { 0i64 })],
     )?
@@ -81,6 +81,16 @@ ORDER BY CASE WHEN a.account_type = 'asset' THEN 0 ELSE 1 END, a.name ASC
             base_balance_minor: base_minor,
             last_reconciled_at: r.last_reconciled_at.clone(),
         })
+    }
+    out.sort_by { a, b =>
+        // "asset" sorts before "liability".
+        match a.account_type.cmp(b.account_type) {
+            .Equal => match b.base_balance_minor.cmp(a.base_balance_minor) {
+                .Equal => a.name.cmp(b.name)
+                o => o
+            }
+            o => o
+        }
     }
     out
 }

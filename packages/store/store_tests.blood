@@ -409,3 +409,26 @@ test "renaming an account keeps its balance and history" {
         assert add_account("Cash", "asset", "USD", "", "", 0i64, "2026-12-24", "test")?.name == "Cash"
     }
 }
+
+test "accounts are listed from the largest value to the smallest, debts last" {
+    provide { Dec24, sql.sqlite.Memory } {
+        init_ledger("Order", "USD")?
+        let _ = add_account("Cash", "asset", "USD", "", "", 5000i64, "2026-12-01", "test")?
+        let _ = add_account("Small card", "liability", "USD", "", "", 10000i64, "2026-12-01", "test")?
+        let _ = add_account("Big loan", "liability", "USD", "", "", 90000000i64, "2026-12-01", "test")?
+        // 10,900.00 RSD is the biggest number, but it's only about $100.
+        let _ = add_account("Dinars", "asset", "RSD", "", "", 1090000i64, "2026-12-01", "test")?
+        let _ = add_account("Euros", "asset", "EUR", "", "", 100000i64, "2026-12-01", "test")?
+        let _ = add_account("Overdrawn", "asset", "USD", "", "", -2500i64, "2026-12-01", "test")?
+        let _ = add_account("B empty", "asset", "USD", "", "", 0i64, "2026-12-01", "test")?
+        let _ = add_account("A empty", "asset", "USD", "", "", 0i64, "2026-12-01", "test")?
+
+        let names: Vec<str> = []
+        for a in list_accounts(false, .None)? { names.push(a.name.clone()) }
+        assert std.text.join(names, ", ") == "Euros, Dinars, Cash, A empty, B empty, Overdrawn, Big loan, Small card"
+
+        // A new balance moves the account.
+        let _ = set_balance("Cash", 500000i64, "2026-12-24", "", "test", false)?
+        assert get_balances(.None, false)?.accounts[0u64].name == "Cash"
+    }
+}
