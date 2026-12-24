@@ -50,7 +50,7 @@ pub fn format_error(e: Error) -> str {
         Error.TransactionNotFound { id } => "Transaction #$id was not found."
         Error.ReconcileMismatch { account, book, statement, diff } => "$account does not match the statement: the ledger says $book, the statement says $statement (difference $diff)."
         Error.FxRateMissing { from_currency, to_currency } => "No exchange rate set for $from_currency to $to_currency."
-        Error.DuplicateName { kind, name } => "A $kind named '$name' already exists."
+        Error.DuplicateName { kind, name } => "The $kind name '$name' is already taken."
         Error.BaseCurrencyLocked { base, requested } => "This ledger already uses $base as its base currency; it can't be changed to $requested."
         Error.IdempotencyConflict { key, tx_id } => "Idempotency key '$key' already belongs to transaction #$tx_id, which records something else."
         Error.InvalidTxKind { raw } => "Invalid kind '$raw' (use spend, income, transfer, opening, adjustment or reversal)."
