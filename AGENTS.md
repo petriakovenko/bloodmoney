@@ -1,6 +1,6 @@
 # BloodMoney Agent Guide
 
-Local-first personal accounting for macOS, written in [Blood](https://github.com/anomalyco/blood) `0.0.22`: a native app, the `bloodmoney` command and an Agent Skill over one SQLite ledger. `README.md` and `docs/` describe current behavior; this file is the engineering contract. Documentation index: [`docs/README.md`](docs/README.md).
+Local-first personal accounting for macOS, written in [Blood](https://github.com/anomalyco/blood) `0.0.26`: a native app, the `bloodmoney` command and an Agent Skill over one SQLite ledger. `README.md` and `docs/` describe current behavior; this file is the engineering contract. Documentation index: [`docs/README.md`](docs/README.md).
 
 ## Workflow
 

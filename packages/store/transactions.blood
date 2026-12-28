@@ -65,7 +65,7 @@ priv fn refuse_archived(a: bm.core.AccountInfo) fails { bm.core.Error } {
 
 /// The transaction already recorded under `key`. Fails with `IdempotencyConflict` when it is a
 /// different operation (`same` says no), so a reused key can't hide a new entry.
-priv fn find_replay(key: str, same: |bm.core.TxItem| -> bool) -> Option<i64> needs { sql.Db } fails { bm.core.Error } {
+priv fn find_replay(key: str, same: bm.core.TxItem -> bool) -> Option<i64> needs { sql.Db } fails { bm.core.Error } {
     if key.is_empty() { return .None }
     match db_scalar_opt<i64>("SELECT id FROM transactions WHERE idempotency_key = ?", [sql.text(key)])? {
         .None => .None

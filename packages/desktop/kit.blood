@@ -196,7 +196,7 @@ priv fn icon_btn(p: Palette, mut v: ui.View<Msg>, key: str, sym: str, name: str,
 // ---- Page structure ----
 
 @inline
-priv fn draw_page_header(p: Palette, mut v: ui.View<Msg>, title: str, actions: |mut ui.View<Msg>| -> ()) {
+priv fn draw_page_header(p: Palette, mut v: ui.View<Msg>, title: str, actions: (mut ui.View<Msg>) -> ()) {
     v.row("page_hdr", ui.Box { h: .Fixed { pt: 32.0 }, align: .Center, justify: .SpaceBetween }) { mut v =>
         draw_txt(mut v, "h1", title, 20.0, ui.FACE_SEMIBOLD, p.text, .Left, .Hug)
         v.row("act", ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v => actions(mut v) }
@@ -205,7 +205,7 @@ priv fn draw_page_header(p: Palette, mut v: ui.View<Msg>, title: str, actions: |
 
 /// Title over a card, with room for a note or a button at the right.
 @inline
-priv fn draw_section(p: Palette, mut v: ui.View<Msg>, key: str, title: str, right: |mut ui.View<Msg>| -> ()) {
+priv fn draw_section(p: Palette, mut v: ui.View<Msg>, key: str, title: str, right: (mut ui.View<Msg>) -> ()) {
     v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: 2.0, top: 8.0, right: 2.0, bottom: 0.0 } }) { mut v =>
         draw_txt(mut v, "t", title, 12.5, ui.FACE_MEDIUM, p.quiet, .Left, .Hug)
         right(mut v)
@@ -331,7 +331,7 @@ pub struct MenuItem {
 
 /// The floating panel of a dropdown. Esc closes it before anything under it.
 @inline
-priv fn draw_menu(p: Palette, mut v: ui.View<Msg>, w: ui.Sizing, items: Vec<MenuItem>, pick: |u64| -> Msg, footer: |mut ui.View<Msg>| -> ()) {
+priv fn draw_menu(p: Palette, mut v: ui.View<Msg>, w: ui.Sizing, items: Vec<MenuItem>, pick: u64 -> Msg, footer: (mut ui.View<Msg>) -> ()) {
     let st = v.style(ui.Style {
         bg: .Some(p.menu_bg),
         border: .Some(ui.Color.from_rgb(0x34343cu32, 1.0)),
@@ -388,7 +388,7 @@ priv fn draw_menu_catcher(mut v: ui.View<Msg>) {
 /// A sheet over the dimmed window. Esc closes it and Cmd-Return submits, unless a menu is open:
 /// `menu` then draws on top, placed with `draw_menu_at` from the sheet's top left corner.
 @inline
-priv fn draw_sheet(p: Palette, mut v: ui.View<Msg>, title: str, width: f32, menu_open: bool, move submit: Msg, body: |mut ui.View<Msg>| -> (), menu: |mut ui.View<Msg>| -> ()) {
+priv fn draw_sheet(p: Palette, mut v: ui.View<Msg>, title: str, width: f32, menu_open: bool, move submit: Msg, body: (mut ui.View<Msg>) -> (), menu: (mut ui.View<Msg>) -> ()) {
     let scrim = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.58)), overlay: true, blocks_input: true })
     let place = ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 20.0, top: 56.0, right: 20.0, bottom: 20.0 } }
     v.stack("modal", ui.Box { w: .Fill, h: .Fill, style: scrim }) { mut v =>
@@ -427,7 +427,7 @@ priv fn draw_sheet(p: Palette, mut v: ui.View<Msg>, title: str, width: f32, menu
 
 /// Puts a menu `left` and `top` points from the sheet's corner.
 @inline
-priv fn draw_menu_at(mut v: ui.View<Msg>, left: f32, top: f32, body: |mut ui.View<Msg>| -> ()) {
+priv fn draw_menu_at(mut v: ui.View<Msg>, left: f32, top: f32, body: (mut ui.View<Msg>) -> ()) {
     v.col("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { mut v => body(mut v) }
 }
 

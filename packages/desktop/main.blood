@@ -7,8 +7,8 @@ priv fn shell_spec(mut sh: ui.app.Shell<Win, Msg>, w: f32, h: f32) {
         "BloodMoney",
         ui.app.WindowSpec {
             kind: .Standard {
-                initial_size: ui.app.Size.new(w, h),
-                min: .Some(ui.app.Size.new(900.0, 600.0)),
+                initial_size: ui.Size.new(w, h),
+                min: .Some(ui.Size.new(900.0, 600.0)),
                 toolbar: .Unified { sidebar_w: SIDEBAR_W },
             },
             theme: .Dark,

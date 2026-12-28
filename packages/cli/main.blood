@@ -87,22 +87,22 @@ priv fn refuse(json: bool, command: str, exit: u8, code: str, message: str) -> u
 /// Exit status and machine-readable code of a ledger error.
 priv fn error_code(e: bm.core.Error) -> (u8, str) {
     match e {
-        .NotInitialized { .. } => (3u8, "no-ledger")
+        .NotInitialized => (3u8, "no-ledger")
         .AmbiguousSelector { kind, .. } => (5u8, "ambiguous-$kind")
-        .AccountNotFound { .. } | .CategoryNotFound { .. } | .CurrencyNotFound { .. } | .TransactionNotFound { .. } => (1u8, "not-found")
-        .AccountArchived { .. } | .AlreadyVoided { .. } | .BaseCurrencyLocked { .. } | .CurrencyInUse { .. } => (1u8, "invalid-state")
-        .ReconcileMismatch { .. } => (1u8, "reconcile-mismatch")
-        .FxRateMissing { .. } => (1u8, "fx-rate-missing")
-        .DuplicateName { .. } => (1u8, "duplicate")
-        .IdempotencyConflict { .. } => (1u8, "idempotency-conflict")
-        .Storage { .. } => (1u8, "io-error")
-        .InvalidAmount { .. }
+        .AccountNotFound | .CategoryNotFound | .CurrencyNotFound | .TransactionNotFound => (1u8, "not-found")
+        .AccountArchived | .AlreadyVoided | .BaseCurrencyLocked | .CurrencyInUse => (1u8, "invalid-state")
+        .ReconcileMismatch => (1u8, "reconcile-mismatch")
+        .FxRateMissing => (1u8, "fx-rate-missing")
+        .DuplicateName => (1u8, "duplicate")
+        .IdempotencyConflict => (1u8, "idempotency-conflict")
+        .Storage => (1u8, "io-error")
+        .InvalidAmount
         | .AmountOverflow
-        | .InvalidDate { .. }
-        | .InvalidAccountType { .. }
-        | .InvalidCategoryKind { .. }
-        | .InvalidTxKind { .. }
-        | .InvalidInput { .. }
+        | .InvalidDate
+        | .InvalidAccountType
+        | .InvalidCategoryKind
+        | .InvalidTxKind
+        | .InvalidInput
         | .SameAccountTransfer => (2u8, "invalid-value")
     }
 }

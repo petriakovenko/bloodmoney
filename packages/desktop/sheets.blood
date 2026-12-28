@@ -116,6 +116,7 @@ priv fn draw_quick_menu(s: State, acct: bm.core.AccountInfo, p: Palette, mut v: 
 
 priv fn draw_quick_sheet(s: State, p: Palette, mut v: ui.View<Msg>) {
     let chosen = quick_account(s)
+    let menu_chosen = chosen.clone()
     draw_sheet(p, mut v, "Quick entry", QUICK_W, s.pick != .None, Msg.QuickSubmit, { mut v =>
         ui.kit.segments(mut v, "kind", ["Spend", "Income", "Transfer", "Balance"], quick_kind_ix(s.quick_kind), QUICK_W - (SHEET_PAD * 2.0), .Dark, |ix| Msg.QuickSetKind { ix })
         if chosen is .Some(acct) {
@@ -128,7 +129,7 @@ priv fn draw_quick_sheet(s: State, p: Palette, mut v: ui.View<Msg>) {
         }
         draw_sheet_actions(p, mut v, s.modal_error, "Save", chosen.is_some(), Msg.QuickSubmit)
     }, { mut v =>
-        if chosen is .Some(acct) { draw_quick_menu(s, acct, p, mut v) }
+        if menu_chosen is .Some(acct) { draw_quick_menu(s, acct, p, mut v) }
     })
 }
 

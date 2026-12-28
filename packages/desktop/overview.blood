@@ -203,7 +203,7 @@ priv fn draw_overview_chart(s: State, p: Palette, mut v: ui.View<Msg>, w: f32) {
 
 /// A card of a fixed size with its title inside, so neighbours start and end on the same lines.
 @inline
-priv fn draw_panel(p: Palette, mut v: ui.View<Msg>, key: str, w: f32, h: f32, title: str, right: |mut ui.View<Msg>| -> (), body: |mut ui.View<Msg>| -> ()) {
+priv fn draw_panel(p: Palette, mut v: ui.View<Msg>, key: str, w: f32, h: f32, title: str, right: (mut ui.View<Msg>) -> (), body: (mut ui.View<Msg>) -> ()) {
     v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: card_style(p, mut v) }) { mut v =>
         v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: HEAD_H }, align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: CARD_PAD_X, top: 4.0, right: 6.0, bottom: 0.0 } }) { mut v =>
             draw_txt(mut v, "t", title, 13.0, ui.FACE_MEDIUM, p.text, .Left, .Hug)

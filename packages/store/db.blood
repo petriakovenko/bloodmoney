@@ -40,7 +40,7 @@ priv struct WriteTx {
 
 /// Runs `body` in one write transaction and commits it; any failure rolls back.
 /// `body` gets the transaction id and must run its statements under `provide { sql.InTx(id) }`.
-priv fn write_tx<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } fails { bm.core.Error, E } {
+priv fn write_tx<T>(body: u64 -> T from { body } fails E) -> T needs { sql.Db } fails { bm.core.Error, E } {
     let id = try { sql.Db.begin(sql.TxMode.Immediate)? } catch { e => fail map_sql_err(e) }
     let handle = WriteTx { id, committed: false }
     defer {
